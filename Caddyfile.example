@@ -1,0 +1,4 @@
+# 将示例域名换成已指向 VPS 的域名
+studio.example.com {
+    reverse_proxy localhost:3001
+}

@@ -1,0 +1,16 @@
+services:
+  studio:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - ./storage:/app/storage
+    restart: unless-stopped
+    stop_grace_period: 30s
+    shm_size: 512mb
+    environment:
+      STUDIO_PUBLIC: "1"
+      TRUST_PROXY: "1"
+      EXPORT_CONCURRENCY: "${EXPORT_CONCURRENCY:-2}"
+      EXPORT_MAX_QUEUE: "${EXPORT_MAX_QUEUE:-10}"

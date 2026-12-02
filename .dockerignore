@@ -1,0 +1,12 @@
+.git
+.DS_Store
+**/.DS_Store
+**/node_modules
+**/dist
+projects
+shares
+data
+storage
+.env
+.env.*
+*.log

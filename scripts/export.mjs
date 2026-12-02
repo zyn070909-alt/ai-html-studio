@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
+import { unzipSync } from 'fflate'
+import { PDFDocument } from 'pdf-lib'
+import puppeteer from 'puppeteer-core'
+import { chromePath } from '../server/src/export.ts'
+
+const storage = await mkdtemp(join(tmpdir(), 'ai-html-studio-export-'))
+const server = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], {
+  cwd: new URL('../', import.meta.url),
+  env: {
+    ...process.env, PORT: '0', HOST: '127.0.0.1', STUDIO_PUBLIC: '0', STUDIO_STORAGE_ROOT: storage,
+    EXPORT_CONCURRENCY: '2', EXPORT_MAX_QUEUE: '1',
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+})
+let serverOutput = ''
+for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { serverOutput += chunk })
+let origin
+let browser
+
+async function request(path, { method = 'GET', body, status = 200 } = {}) {
+  const isForm = body instanceof FormData
+  const response = await fetch(origin + path, {
+    method,
+    headers: body && !isForm ? { 'Content-Type': 'application/json' } : undefined,
+    body: body === undefined || isForm ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(90_000),
+  })
+  assert.equal(response.status, status, `${method} ${path}: ${response.status === status ? '' : await response.text()}`)
+  return response
+}
+
+async function exportResponse(path, format, body, mime) {
+  const response = await request(`${path}/export/${format}`, { method: 'POST', body })
+  assert.ok(response.headers.get('content-type').startsWith(mime))
+  assert.match(response.headers.get('content-disposition'), /filename\*=UTF-8''/)
+  return response
+}
+
+function pngSize(bytes) {
+  const png = Buffer.from(bytes)
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10])
+  assert.equal(png.toString('ascii', 12, 16), 'IHDR')
+  return [png.readUInt32BE(16), png.readUInt32BE(20)]
+}
+
+async function inspectHtml(path, project, marker) {
+  const clean = await (await request(`${path}/render`)).text()
+  assert.match(clean, /tailwind-browser\.js/)
+  assert.doesNotMatch(clean, /data-studio-channel|data-studio-hover/)
+  let previous = 0
+  for (const id of project.blockOrder) {
+    const offset = clean.indexOf(`data-block-id="${id}"`)
+    assert.ok(offset > previous)
+    previous = offset
+  }
+
+  const response = await exportResponse(path, 'html', {}, 'text/html; charset=utf-8')
+  const html = await response.text()
+  assert.match(html, /<style id="studio-tailwind">[\s\S]+?@layer/)
+  assert.match(html, /data:image\/[^;,]+;base64,/)
+  assert.doesNotMatch(html, /\/api\/|<script\b|tailwind-browser\.js/)
+  const filename = join(storage, `${project.id}.html`)
+  await writeFile(filename, html)
+
+  const page = await browser.newPage()
+  try {
+    await page.setViewport({ width: project.canvasWidth, height: 4096 })
+    await page.setOfflineMode(true)
+    await page.goto(pathToFileURL(filename).href, { waitUntil: 'load' })
+    const result = await page.evaluate(() => ({
+      height: Math.ceil(document.getElementById('studio-content').getBoundingClientRect().bottom),
+      images: Array.from(document.images, img => img.naturalWidth),
+      backgrounds: Array.from(document.querySelectorAll('[data-export-background]'),
+        element => getComputedStyle(element).backgroundImage),
+      firstSectionHeight: document.querySelector('section').getBoundingClientRect().height,
+    }))
+    assert.ok(result.images.length && result.images.every(width => width > 0))
+    assert.ok(result.backgrounds.every(image => image.startsWith('url("data:image/svg+xml;base64,')))
+    assert.equal(result.firstSectionHeight, marker)
+    return result.height
+  } finally {
+    await page.close()
+  }
+}
+
+async function inspectPdf(path, width, height, lines) {
+  for (const mode of ['seamless', 'paged']) {
+    const response = await exportResponse(path, 'pdf', { mode, sliceLines: lines }, 'application/pdf')
+    const bytes = Buffer.from(await response.arrayBuffer())
+    assert.equal(bytes.toString('ascii', 0, 5), '%PDF-')
+    const pdf = await PDFDocument.load(bytes)
+    const cuts = mode === 'paged' ? [0, ...lines, height] : [0, height]
+    assert.equal(pdf.getPageCount(), cuts.length - 1)
+    pdf.getPages().forEach((page, index) => {
+      assert.ok(Math.abs(page.getWidth() - width * 0.75) <= 1)
+      assert.ok(Math.abs(page.getHeight() - (cuts[index + 1] - cuts[index]) * 0.75) <= 1)
+    })
+  }
+}
+
+async function inspectZip(path, width, height, lines) {
+  // Omitted request lines use the project's persisted boundaries.
+  const noisyLines = [...lines].reverse().concat(lines[0], 0, height, height + 11)
+  await request(path, { method: 'PATCH', body: { sliceLines: noisyLines } })
+  const response = await exportResponse(path, 'png', { scale: 2 }, 'application/zip')
+  const entries = unzipSync(new Uint8Array(await response.arrayBuffer()))
+  const cuts = [0, ...lines, height]
+  const filenames = cuts.slice(1).map((_end, index) => `${String(index + 1).padStart(2, '0')}.png`)
+  assert.deepEqual(Object.keys(entries), filenames)
+  filenames.forEach((filename, index) => {
+    assert.deepEqual(pngSize(entries[filename]), [width * 2, (cuts[index + 1] - cuts[index]) * 2])
+  })
+  return entries
+}
+
+async function createTallProject() {
+  const { project } = await (await request('/api/projects', {
+    method: 'POST', body: { title: '超长裁切验证', canvasWidth: 1080 }, status: 201,
+  })).json()
+  const path = `/api/projects/${project.id}`
+  const svg = await readFile(new URL('../server/demo/assets/elevation.svg', import.meta.url))
+  const form = new FormData()
+  form.append('file', new Blob([svg], { type: 'image/svg+xml' }), '图像.svg')
+  const uploaded = await (await request(`${path}/assets`, { method: 'POST', body: form, status: 201 })).json()
+  const asset = `${path}/assets/${uploaded.project.assets[0].filename}`
+  const heights = [2400, 2500, 2600, 2700, 2200]
+  const colors = ['#ffe6cc', '#ddd6fe', '#bae6fd', '#bbf7d0', '#123456']
+  let updated
+  for (const [index, height] of heights.entries()) {
+    const html = `<section class="h-[${height}px] bg-[${colors[index]}]"><h2 class="text-2xl">Section ${index + 1}</h2>
+      <img width="200" loading="lazy" src="${asset}" srcset="${asset} 1x" alt="图像">
+      <div data-export-background class="h-6 bg-[url(${asset})]"></div></section>`
+    const endpoint = index === 0 ? `${path}/blocks/${project.blockOrder[0]}` : `${path}/blocks`
+    updated = await (await request(endpoint, {
+      method: index === 0 ? 'PUT' : 'POST', body: { html }, status: index === 0 ? 200 : 201,
+    })).json()
+  }
+  return { path, project: updated.project, heights }
+}
+
+async function inspectConcurrentExports() {
+  let hits = 0
+  const external = createServer((_req, res) => {
+    hits++
+    res.end()
+  })
+  external.listen(0, '127.0.0.1')
+  await once(external, 'listening')
+  try {
+    const { project } = await (await request('/api/projects', {
+      method: 'POST', body: { title: '并发导出验证', canvasWidth: 750 }, status: 201,
+    })).json()
+    const path = `/api/projects/${project.id}`
+    const url = `http://127.0.0.1:${external.address().port}/secret`
+    const otherProjectAsset = '/api/projects/demo-race-recap/assets/road.svg'
+    await (await request(otherProjectAsset)).text()
+    const { blocks } = await (await request(`${path}/blocks/${project.blockOrder[0]}`, {
+      method: 'PUT',
+      body: { html: `<section class="min-h-[200px] bg-blue-500">
+        <img src="${url}" alt=""><img src="${otherProjectAsset}" alt="">
+      </section>` },
+    })).json()
+    assert.ok(blocks[project.blockOrder[0]].includes(url))
+    await Promise.all(Array.from({ length: 3 }, async () => {
+      const png = await exportResponse(path, 'png', { scale: 2 }, 'image/png')
+      // The other project's 490px image would grow the section if it loaded.
+      assert.deepEqual(pngSize(await png.arrayBuffer()), [1500, 400])
+    }))
+    assert.equal(hits, 0)
+    console.log('PASS  three concurrent PNG exports, other-port SSRF and same-origin cross-project image blocked')
+  } finally {
+    external.closeAllConnections()
+    await new Promise(resolve => external.close(resolve))
+  }
+}
+
+try {
+  for (let attempt = 0; ; attempt++) {
+    origin = serverOutput.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
+    if (origin) break
+    if (server.exitCode !== null || attempt >= 100) throw new Error('Express failed to start')
+    await delay(50)
+  }
+
+  await inspectConcurrentExports()
+  browser = await puppeteer.launch({
+    executablePath: await chromePath(), headless: true,
+    ...(process.platform === 'linux' && process.getuid?.() === 0 ? { args: ['--no-sandbox'] } : {}),
+  })
+  const projects = await (await request('/api/projects')).json()
+  const demo = projects.find(project => project.id === 'demo-race-recap')
+  assert.ok(demo)
+  const demoPath = `/api/projects/${demo.id}`
+  const demoHeight = await inspectHtml(demoPath, demo, 490)
+  const demoLines = [490, 1000]
+  await inspectZip(demoPath, demo.canvasWidth, demoHeight, demoLines)
+  await inspectPdf(demoPath, demo.canvasWidth, demoHeight, demoLines)
+  await request('/api/config', { method: 'PUT', body: { exportScale: 3 } })
+  const single = await exportResponse(demoPath, 'png', { sliceLines: [] }, 'image/png')
+  assert.match(single.headers.get('content-disposition'), /%E5%B1%B1/)
+  assert.deepEqual(pngSize(await single.arrayBuffer()), [demo.canvasWidth * 3, demoHeight * 3])
+  console.log(`PASS  seeded demo (${demoHeight}px): 2× ZIP slices, 3× PNG, both PDFs and offline HTML`)
+
+  const { path, project, heights } = await createTallProject()
+  const height = heights.reduce((sum, value) => sum + value)
+  const lines = heights.slice(0, -1).map((_value, index) =>
+    heights.slice(0, index + 1).reduce((sum, section) => sum + section))
+  assert.ok(height > 10_000)
+  assert.equal(await inspectHtml(path, project, heights[0]), height)
+  const entries = await inspectZip(path, project.canvasWidth, height, lines)
+  await inspectPdf(path, project.canvasWidth, height, lines)
+
+  // Verify the screenshot beyond the capped viewport uses pixels from its own section.
+  const sample = await browser.newPage()
+  try {
+    const tail = Buffer.from(entries['05.png']).toString('base64')
+    const rgb = await sample.evaluate(async base64 => {
+      const image = new Image()
+      image.src = `data:image/png;base64,${base64}`
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 1
+      const context = canvas.getContext('2d')
+      context.drawImage(image, 400, 400, 1, 1, 0, 0, 1, 1)
+      return Array.from(context.getImageData(0, 0, 1, 1).data)
+    }, tail)
+    assert.deepEqual(rgb, [0x12, 0x34, 0x56, 0xff])
+  } finally {
+    await sample.close()
+  }
+
+  const oversized = await request(`${path}/export/png`, {
+    method: 'POST', body: { scale: 2, sliceLines: [] }, status: 400,
+  })
+  assert.match((await oversized.json()).error, /第 1 张分图.*16000/)
+  console.log(`PASS  tall project (${height}px): 2× ZIP slice dimensions and tail pixels, both PDFs, offline HTML and size guardrail`)
+} catch (error) {
+  console.error(serverOutput.trim())
+  throw error
+} finally {
+  try {
+    await browser?.close()
+  } finally {
+    if (server.exitCode === null && server.signalCode === null) {
+      const closed = once(server, 'close')
+      server.kill()
+      await closed
+    }
+    await rm(storage, { recursive: true, force: true })
+  }
+}
