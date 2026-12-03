@@ -52,6 +52,22 @@ function pngSize(bytes) {
   return [png.readUInt32BE(16), png.readUInt32BE(20)]
 }
 
+function pngPixels(page, bytes, positions) {
+  return page.evaluate(async (base64, positions) => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${base64}`
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const context = canvas.getContext('2d')
+    return positions.map(([x, y]) => {
+      context.clearRect(0, 0, 1, 1)
+      context.drawImage(image, x, y, 1, 1, 0, 0, 1, 1)
+      return Array.from(context.getImageData(0, 0, 1, 1).data)
+    })
+  }, Buffer.from(bytes).toString('base64'), positions)
+}
+
 async function inspectHtml(path, project, marker) {
   const clean = await (await request(`${path}/render`)).text()
   assert.match(clean, /tailwind-browser\.js/)
@@ -107,6 +123,45 @@ async function inspectPdf(path, width, height, lines) {
   }
 }
 
+async function inspectPptx(path, project, body, slideHeights, textBySlide) {
+  const response = await exportResponse(path, 'pptx', body,
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation')
+  const disposition = response.headers.get('content-disposition')
+  assert.equal(decodeURIComponent(disposition.split("filename*=UTF-8''")[1]), `${project.title}.pptx`)
+  const entries = unzipSync(new Uint8Array(await response.arrayBuffer()))
+  const read = name => {
+    assert.ok(entries[name], `Missing OOXML entry ${name}`)
+    return Buffer.from(entries[name]).toString('utf8')
+  }
+  read('[Content_Types].xml')
+  const size = read('ppt/presentation.xml').match(/<p:sldSz cx="(\d+)" cy="(\d+)"/)
+  assert.ok(size)
+  const [, width, height] = size.map(Number)
+  const emuPerPixel = 914400 / 96
+  assert.equal(width, project.canvasWidth * emuPerPixel)
+  assert.equal(height, Math.max(...slideHeights) * emuPerPixel)
+  assert.ok(width < height && height <= 5000 * emuPerPixel && height <= 56 * 914400)
+
+  const files = Object.keys(entries).filter(name => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+  assert.equal(files.length, slideHeights.length)
+  const slides = slideHeights.map((_height, index) => read(`ppt/slides/slide${index + 1}.xml`))
+  textBySlide.forEach((expected, index) => {
+    assert.match(slides[index], /<p:cNvSpPr txBox="1"\/>/)
+    const runs = [...slides[index].matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(match => match[1].trim())
+    for (const phrase of expected) assert.ok(runs.includes(phrase), `Missing editable text on slide ${index + 1}: ${phrase}`)
+  })
+  assert.match(slides.join(''), /<a:prstGeom prst="rect"/)
+  assert.match(slides.join(''), /<p:pic>/)
+  for (const xml of slides) {
+    for (const [paragraph] of xml.matchAll(/<a:p>[\s\S]*?<\/a:p>/g)) {
+      assert.ok([...paragraph.matchAll(/<a:pPr\b/g)].length <= 1, 'OOXML allows one set of paragraph properties')
+    }
+  }
+  const media = Object.keys(entries).filter(name => /^ppt\/media\/image.*\.png$/.test(name))
+  assert.ok(media.length > 0, 'Expected standalone PNG media')
+  return { slides, pictures: media.map(name => ({ bytes: entries[name], size: pngSize(entries[name]) })) }
+}
+
 async function inspectZip(path, width, height, lines) {
   // Omitted request lines use the project's persisted boundaries.
   const noisyLines = [...lines].reverse().concat(lines[0], 0, height, height + 11)
@@ -138,6 +193,10 @@ async function createTallProject() {
   for (const [index, height] of heights.entries()) {
     const html = `<section class="h-[${height}px] bg-[${colors[index]}]"><h2 class="text-2xl">Section ${index + 1}</h2>
       <img width="200" loading="lazy" src="${asset}" srcset="${asset} 1x" alt="图像">
+      ${index === 4 ? `<div class="w-40 rounded-lg border border-white p-2 text-white">
+        <p>Editable <strong>inline text</strong><br>Next line</p>
+        <svg width="24" height="12" viewBox="0 0 24 12"><rect width="12" height="12" fill="red"/></svg>
+      </div>` : ''}
       <div data-export-background class="h-6 bg-[url(${asset})]"></div></section>`
     const endpoint = index === 0 ? `${path}/blocks/${project.blockOrder[0]}` : `${path}/blocks`
     updated = await (await request(endpoint, {
@@ -208,7 +267,15 @@ try {
   const single = await exportResponse(demoPath, 'png', { sliceLines: [] }, 'image/png')
   assert.match(single.headers.get('content-disposition'), /%E5%B1%B1/)
   assert.deepEqual(pngSize(await single.arrayBuffer()), [demo.canvasWidth * 3, demoHeight * 3])
-  console.log(`PASS  seeded demo (${demoHeight}px): 2× ZIP slices, 3× PNG, both PDFs and offline HTML`)
+  const demoTexts = ['山野接力', '赛道速览', '赛道剪影', '下一段山路见。']
+  const demoSliced = await inspectPptx(demoPath, demo, { sliceLines: [490] }, [490, demoHeight - 490],
+    [demoTexts.slice(0, 1), demoTexts.slice(1)])
+  assert.match(demoSliced.slides[0], /<a:prstGeom prst="line"/)
+  assert.ok(demoSliced.pictures.some(({ size: [w, h] }) => w === 1500 && h === 980), 'Expected the standalone 2× cover image')
+  await inspectPptx(demoPath, demo, { mode: 'seamless' }, [demoHeight], [demoTexts])
+  await request(`${demoPath}/export/pptx`, { method: 'POST', body: { mode: 'paged' }, status: 400 })
+  await request(`${demoPath}/export/pptx`, { method: 'POST', body: { sliceLines: ['490'] }, status: 400 })
+  console.log(`PASS  seeded demo (${demoHeight}px): PNG, PDF, offline HTML and both editable PPTX modes`)
 
   const { path, project, heights } = await createTallProject()
   const height = heights.reduce((sum, value) => sum + value)
@@ -218,22 +285,21 @@ try {
   assert.equal(await inspectHtml(path, project, heights[0]), height)
   const entries = await inspectZip(path, project.canvasWidth, height, lines)
   await inspectPdf(path, project.canvasWidth, height, lines)
+  const tailText = ['Section 5', 'inline text', 'Next line']
+  await inspectPptx(path, project, { mode: 'sliced', sliceLines: [2400] }, [2400, 5000, 5000],
+    [['Section 1'], ['Section 2', 'Section 3'], ['Section 4', ...tailText]])
+  const tallSeamless = await inspectPptx(path, project, { mode: 'seamless' }, [4900, 2600, 4900],
+    [['Section 1', 'Section 2'], ['Section 3'], ['Section 4', ...tailText]])
+  assert.match(tallSeamless.slides[2], /<a:prstGeom prst="roundRect"/)
+  assert.match(tallSeamless.slides[2], /<a:t>Editable<\/a:t><\/a:r><a:r><a:rPr [^>]*b="1"[^>]*>[\s\S]*?<a:t> inline text<\/a:t><\/a:r><a:endParaRPr[^>]*\/><\/a:p><a:p>/)
+  const inlineSvg = tallSeamless.pictures.find(({ size: [w, h] }) => w === 48 && h === 24)
+  assert.ok(inlineSvg, 'Expected a standalone 2× inline SVG')
 
   // Verify the screenshot beyond the capped viewport uses pixels from its own section.
   const sample = await browser.newPage()
   try {
-    const tail = Buffer.from(entries['05.png']).toString('base64')
-    const rgb = await sample.evaluate(async base64 => {
-      const image = new Image()
-      image.src = `data:image/png;base64,${base64}`
-      await image.decode()
-      const canvas = document.createElement('canvas')
-      canvas.width = canvas.height = 1
-      const context = canvas.getContext('2d')
-      context.drawImage(image, 400, 400, 1, 1, 0, 0, 1, 1)
-      return Array.from(context.getImageData(0, 0, 1, 1).data)
-    }, tail)
-    assert.deepEqual(rgb, [0x12, 0x34, 0x56, 0xff])
+    assert.deepEqual(await pngPixels(sample, entries['05.png'], [[400, 400]]), [[0x12, 0x34, 0x56, 0xff]])
+    assert.deepEqual(await pngPixels(sample, inlineSvg.bytes, [[12, 12], [36, 12]]), [[255, 0, 0, 255], [0, 0, 0, 0]])
   } finally {
     await sample.close()
   }
@@ -242,7 +308,7 @@ try {
     method: 'POST', body: { scale: 2, sliceLines: [] }, status: 400,
   })
   assert.match((await oversized.json()).error, /第 1 张分图.*16000/)
-  console.log(`PASS  tall project (${height}px): 2× ZIP slice dimensions and tail pixels, both PDFs, offline HTML and size guardrail`)
+  console.log(`PASS  tall project (${height}px): PNG dimensions and tail pixels, PDF, offline HTML and PPTX auto-splitting`)
 } catch (error) {
   console.error(serverOutput.trim())
   throw error

@@ -11,7 +11,7 @@ import { maxDocumentChars, maxDocuments, type AttachedDocument } from '../../sha
 import { extractDocument } from './documents.js'
 import { generate, refine } from './ai.js'
 import { assetAccess, assetWorkspace } from './asset-access.js'
-import { closeExportBrowser, exportHtml, exportPdf, exportPng, renderState } from './export.js'
+import { closeExportBrowser, exportHtml, exportPdf, exportPng, exportPptx, renderState } from './export.js'
 import { sectionHtml } from './html.js'
 import { makeDemo } from './seed.js'
 import { createShare, safeShareAsset, sharePath } from './share.js'
@@ -167,6 +167,13 @@ app.post('/api/projects/:id/export/pdf', (req, res) => {
   return exportPdf(res, renderPort(), state, mode, exportLines(body, state.project))
 })
 app.post('/api/projects/:id/export/html', (req, res) => exportHtml(res, renderPort(), readProject(req.params.id)))
+app.post('/api/projects/:id/export/pptx', (req, res) => {
+  const state = readProject(req.params.id)
+  const body = object(req.body ?? {})
+  const mode = body.mode === undefined ? 'sliced' : body.mode
+  if (mode !== 'sliced' && mode !== 'seamless') return bad('PPTX 分页模式无效')
+  return exportPptx(res, renderPort(), state, mode, exportLines(body, state.project))
+})
 app.post('/api/projects/:id/share', (req, res) => res.status(201).json(createShare(readProject(req.params.id))))
 
 app.get('/s/:shareId', (req, res) => {

@@ -10,6 +10,7 @@ import { PDFDocument } from 'pdf-lib'
 import puppeteer, { TimeoutError, type Browser, type CDPSession, type Page } from 'puppeteer-core'
 import { sliceIntervals } from '../../shared/render.js'
 import type { ProjectState } from '../../shared/types.js'
+import { createPptx } from './pptx.js'
 import { assetsPath, currentWorkspace, HttpError, readProject } from './store.js'
 
 const renderTickets = new Map<string, { state: ProjectState; workspace: string }>()
@@ -351,6 +352,17 @@ export async function exportPdf(
   if (!pdf || res.destroyed) return
   attachment(res, title, 'pdf', 'application/pdf')
   res.send(Buffer.from(pdf))
+}
+
+export async function exportPptx(
+  res: Response, port: number, state: ProjectState, mode: 'sliced' | 'seamless', lines: number[],
+) {
+  const { canvasWidth, title } = state.project
+  const output = await withRender(res, port, state, 2, (page, height, cdp) =>
+    createPptx(page, cdp, canvasWidth, height, title, mode, lines))
+  if (!output || res.destroyed) return
+  attachment(res, title, 'pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation')
+  res.send(output)
 }
 
 const mimeTypes: Record<string, string> = {

@@ -7,6 +7,8 @@ const formats = [
   { id: 'png', label: '导出图片 (PNG/ZIP)' },
   { id: 'seamless', label: '导出无缝 PDF' },
   { id: 'paged', label: '导出分页 PDF' },
+  { id: 'sliced-pptx', label: '分页 PPTX' },
+  { id: 'seamless-pptx', label: '长页 PPTX' },
   { id: 'html', label: '导出 HTML' },
 ] as const
 type Format = typeof formats[number]['id']
@@ -24,8 +26,10 @@ export function useExport() {
     setBusy(format)
     setError('')
     try {
-      const endpoint = format === 'seamless' || format === 'paged' ? 'pdf' : format
-      const options = endpoint === 'png' ? { scale } : endpoint === 'pdf' ? { mode: format } : {}
+      const endpoint = format === 'seamless' || format === 'paged' ? 'pdf'
+        : format === 'sliced-pptx' || format === 'seamless-pptx' ? 'pptx' : format
+      const options = endpoint === 'png' ? { scale } : endpoint === 'pdf' ? { mode: format }
+        : endpoint === 'pptx' ? { mode: format === 'sliced-pptx' ? 'sliced' : 'seamless' } : {}
       const response = await apiFetch(`${projectPath(projectId)}/export/${endpoint}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options),
       })
