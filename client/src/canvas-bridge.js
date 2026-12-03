@@ -8,6 +8,7 @@
   const imageAttribute = 'data-studio-image'
   const imageHoverAttribute = 'data-studio-image-hover'
   const textAttribute = 'data-studio-text'
+  const dividerAttribute = 'data-studio-divider'
   const editAttribute = 'data-studio-edit'
   const lazyImages = new WeakMap()
   for (const img of document.images) {
@@ -19,8 +20,9 @@
   let hoveredImage = null
   let selected = null
   let selectedImage = null
-  let selectedText = null
-  let lastTextStyle = ''
+  let selectedElement = null
+  let lastElementSelection = ''
+  let lastImageStyle = ''
   const colorContext = document.createElement('canvas').getContext('2d')
   let activeEdit = null
   let scheduled = false
@@ -62,7 +64,8 @@
     selected = mark(selected, block, selectedAttribute)
     selectedImage = mark(selectedImage, image, imageAttribute)
     if (notify) post('selection', { blockId: block?.dataset.blockId ?? null, imageSelected: !!image })
-    if (!block || image || owningBlock(selectedText) !== block) selectText(null)
+    if (!block || image || owningBlock(selectedElement) !== block) selectElement(null)
+    reportImageStyle()
   }
 
   function textTarget(element, block) {
@@ -73,20 +76,39 @@
     return target
   }
 
-  function selectText(target) {
-    if (selectedText !== target) selectedText = mark(selectedText, target, textAttribute)
-    reportTextStyle()
+  function selectElement(target) {
+    if (selectedElement !== target) {
+      selectedElement?.removeAttribute(selectedElement.tagName === 'HR' ? dividerAttribute : textAttribute)
+      target?.setAttribute(target.tagName === 'HR' ? dividerAttribute : textAttribute, '')
+      selectedElement = target
+    }
+    reportElementSelection()
   }
 
-  function reportTextStyle() {
-    const target = selectedText
-    if (!target) {
-      if (lastTextStyle) post('text-selection', { selection: null })
-      lastTextStyle = ''
-      return
+  function elementPosition(target) {
+    return {
+      canMoveUp: !!target.previousElementSibling,
+      canMoveDown: !!target.nextElementSibling,
+      canDelete: target.tagName !== 'SECTION',
     }
-    const { fontSize, color, fontFamily } = getComputedStyle(target)
-    const { x, y, width, height } = target.getBoundingClientRect()
+  }
+
+  function postElementSelection(selection) {
+    const next = selection ? JSON.stringify(selection) : ''
+    if (next === lastElementSelection) return
+    lastElementSelection = next
+    post('element-selection', { selection })
+  }
+
+  function reportElementSelection() {
+    const target = selectedElement
+    const block = owningBlock(target)
+    if (!block) return postElementSelection(null)
+    const position = { blockId: block.dataset.blockId, ...elementPosition(target) }
+    if (target.tagName === 'HR') return postElementSelection({ kind: 'divider', ...position })
+    const { fontSize, fontWeight, textAlign, direction, color, fontFamily } = getComputedStyle(target)
+    const alignment = textAlign === 'start' ? (direction === 'rtl' ? 'right' : 'left')
+      : textAlign === 'end' ? (direction === 'rtl' ? 'left' : 'right') : textAlign
     colorContext.clearRect(0, 0, 1, 1)
     colorContext.fillStyle = color
     colorContext.fillRect(0, 0, 1, 1)
@@ -96,20 +118,22 @@
     if (!font && [...target.classList].some(token => styleKind(token) === 'font' && !/font-(?:sans|serif|mono)!?$/.test(token))) {
       font = 'custom'
     }
-    const selection = {
-      blockId: owningBlock(target).dataset.blockId,
-      font, fontFamily, fontSize: parseFloat(fontSize), color: hex, rect: { x, y, width, height },
-    }
-    const next = JSON.stringify(selection)
-    if (next === lastTextStyle) return
-    lastTextStyle = next
-    post('text-selection', { selection })
+    postElementSelection({
+      kind: 'text', ...position,
+      font, fontFamily, fontSize: parseFloat(fontSize), bold: Number(fontWeight) >= 600, textAlign: alignment, color: hex,
+    })
+  }
+
+  function baseUtility(className) {
+    // Ignore variant prefixes, while keeping colons within arbitrary values.
+    return className.replace(/^(?:(?:[^:[\]]+|\[[^\]]*\]):)+/, '')
+      .replace(/^!|!$/g, '')
   }
 
   function styleKind(className) {
-    // Ignore variant prefixes, while keeping colons within arbitrary values.
-    const utility = className.replace(/^(?:(?:[^:[\]]+|\[[^\]]*\]):)+/, '')
-      .replace(/^!|!$/g, '')
+    const utility = baseUtility(className)
+    if (/^font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black|\[(?:(?:weight|number):.+|\d+)\]|\(number:--.+\))$/.test(utility)) return 'weight'
+    if (/^text-(?:left|center|right|justify|start|end)$/.test(utility)) return 'align'
     if (/^font-(?:sans|serif|mono|\[family-name:.+\]|\(--.+\))$/.test(utility)) return 'font'
     if (/^font-\[(?!weight:|number:|\d+\]$).+\]$/.test(utility)) return 'font'
     if (/^text-(?:xs|sm|base|lg|xl|[2-9]xl)(?:\/.*)?$/.test(utility) ||
@@ -123,8 +147,8 @@
   }
 
   function applyTextStyle(block, kind, value) {
-    const target = selectedText
-    if (!target || owningBlock(target) !== block) return
+    const target = selectedElement
+    if (!target || target.tagName === 'HR' || owningBlock(target) !== block) return
     let utility
     if (kind === 'font' && /^(?:|songti|kaiti|pingfang|heiti|editorial|mono)$/.test(value)) {
       utility = value && `font-[family-name:var(--studio-font-${value})]`
@@ -132,16 +156,95 @@
       utility = `text-[${value}px]`
     } else if (kind === 'color' && /^#[\da-f]{6}$/i.test(value)) {
       utility = `text-[${value}]`
+    } else if (kind === 'weight') {
+      utility = Number(getComputedStyle(target).fontWeight) >= 600 ? 'font-normal' : 'font-bold'
+    } else if (kind === 'align' && /^(?:left|center|right)$/.test(value)) {
+      utility = `text-${value}`
     } else return
 
     const previous = target.className
     for (const token of [...target.classList]) {
-      if (styleKind(token) === kind) target.classList.remove(token)
+      if (token !== utility && styleKind(token) === kind) target.classList.remove(token)
     }
     if (utility) target.classList.add(utility)
     if (target.className === previous) return
     saveBlock(block)
     if (activeEdit?.target === target) activeEdit.before = target.innerHTML
+  }
+
+  const imageAspects = ['aspect-auto', 'aspect-video', 'aspect-[4/3]', 'aspect-[3/4]', 'aspect-square']
+  const imageRadii = ['rounded-none', 'rounded-lg', 'rounded-2xl']
+  const imageRatios = { auto: 'aspect-auto', '16 / 9': 'aspect-video', '4 / 3': 'aspect-[4/3]', '3 / 4': 'aspect-[3/4]', '1 / 1': 'aspect-square' }
+
+  function imageElement(image, block) {
+    const figure = image.closest('figure')
+    return figure && block.contains(figure) && figure.querySelectorAll('img').length === 1 ? figure : image
+  }
+
+  function reportImageStyle() {
+    const image = selectedImage
+    const block = owningBlock(image)
+    let selection = null
+    if (block && image instanceof HTMLImageElement) {
+      const { aspectRatio, borderRadius } = getComputedStyle(image)
+      const radius = imageRadii.find(utility => image.classList.contains(utility)) || (borderRadius === '0px' ? 'rounded-none' : '')
+      selection = { blockId: block.dataset.blockId, ...elementPosition(imageElement(image, block)), aspect: imageRatios[aspectRatio], radius }
+    }
+    const next = selection ? JSON.stringify(selection) : ''
+    if (next === lastImageStyle) return
+    lastImageStyle = next
+    post('image-selection', { selection })
+  }
+
+  function applyImageStyle(block, kind, value) {
+    const image = selectedImage
+    if (!(image instanceof HTMLImageElement) || owningBlock(image) !== block) return
+    const aspect = kind === 'aspect' && imageAspects.includes(value)
+    if (!aspect && !(kind === 'radius' && imageRadii.includes(value))) return
+    const next = aspect ? [value, 'w-full', 'h-auto', 'object-cover'] : [value]
+    const conflicts = aspect ? /^(?:aspect-|w-|h-|size-|object-(?:contain|cover|fill|none|scale-down)$)/ : /^rounded(?:-|$)/
+    const previous = image.className
+    for (const token of [...image.classList]) {
+      if (!next.includes(token) && conflicts.test(baseUtility(token))) image.classList.remove(token)
+    }
+    image.classList.add(...next)
+    if (image.className !== previous) saveBlock(block)
+  }
+
+  function operateOnElement(block, kind, action) {
+    const image = kind === 'image' && selectedImage instanceof HTMLImageElement ? selectedImage : null
+    const elementKind = selectedElement?.tagName === 'HR' ? 'divider' : 'text'
+    const target = image ? imageElement(image, block) : kind === elementKind ? selectedElement : null
+    if (!target || owningBlock(target) !== block || target === block || target.tagName === 'SECTION') return
+    if (action === 'up' && target.previousElementSibling) {
+      finishEdit()
+      target.previousElementSibling.before(target)
+    } else if (action === 'down' && target.nextElementSibling) {
+      finishEdit()
+      target.nextElementSibling.after(target)
+    } else if (action === 'delete') {
+      finishEdit()
+      if (image) select(block)
+      else selectElement(null)
+      target.remove()
+    } else return
+    saveBlock(block)
+  }
+
+  const editorialComponents = {
+    paragraph: '<p class="mt-4 text-base leading-relaxed text-[var(--text-primary)]">双击编辑文字内容</p>',
+    divider: '<hr class="my-6 border-0 border-t border-[var(--border)]" />',
+    callout: '<div class="mt-6 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-6 py-5"><p class="text-xs font-semibold tracking-[0.2em] uppercase text-[var(--accent)]">NOTE</p><p class="mt-2 text-base leading-relaxed text-[var(--text-primary)]">双击编辑重点标注内容</p></div>',
+  }
+
+  function insertComponent(block, kind) {
+    if (!Object.hasOwn(editorialComponents, kind)) return
+    finishEdit()
+    select(block, null, false)
+    selectElement(null)
+    block.insertAdjacentHTML('beforeend', editorialComponents[kind])
+    if (kind === 'paragraph') selectElement(block.lastElementChild)
+    saveBlock(block)
   }
 
   function cleanHTML(block) {
@@ -150,7 +253,7 @@
     for (const [index, element] of [copy, ...copy.querySelectorAll('*')].entries()) {
       const loading = lazyImages.get(originals[index])
       if (loading !== undefined) element.setAttribute('loading', loading)
-      for (const attribute of [hoverAttribute, selectedAttribute, imageAttribute, imageHoverAttribute, textAttribute, editAttribute]) {
+      for (const attribute of [hoverAttribute, selectedAttribute, imageAttribute, imageHoverAttribute, textAttribute, dividerAttribute, editAttribute]) {
         element.removeAttribute(attribute)
       }
       if (element.hasAttribute('contenteditable')) element.removeAttribute('contenteditable')
@@ -175,7 +278,7 @@
   function editText(target, block, event) {
     finishEdit()
     select(block)
-    selectText(target)
+    selectElement(target)
     activeEdit = { target, block, before: target.innerHTML }
     target.setAttribute('contenteditable', 'plaintext-only')
     target.setAttribute(editAttribute, '')
@@ -209,9 +312,10 @@
     const block = owningBlock(event.target)
     if (activeEdit?.target.contains(event.target)) return
     const image = block && imageTarget(event.target, block)
-    if (image) finishEdit()
+    const divider = block && event.target.tagName === 'HR' ? event.target : null
+    finishEdit()
     select(block, image)
-    selectText(image ? null : textTarget(event.target, block))
+    selectElement(image ? null : divider || textTarget(event.target, block))
   }, true)
 
   document.addEventListener('auxclick', event => event.preventDefault(), true)
@@ -231,6 +335,7 @@
     if (activeEdit?.target === event.target) finishEdit()
   })
   document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') post('dismiss-insert')
     if (event.key === 'Escape' && activeEdit) {
       event.preventDefault()
       const target = activeEdit.target
@@ -238,8 +343,8 @@
       target.blur()
     } else if (event.key === 'Escape' && selectedImage) {
       select(selected)
-    } else if (event.key === 'Escape' && selectedText) {
-      selectText(null)
+    } else if (event.key === 'Escape' && selectedElement) {
+      selectElement(null)
     } else if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'z' && !activeEdit) {
       event.preventDefault()
       post('undo')
@@ -333,7 +438,8 @@
           return [block.dataset.blockId, { x, y, width, height }]
         }))
       const layout = JSON.stringify({ height, rects, settled })
-      reportTextStyle()
+      reportElementSelection()
+      reportImageStyle()
       if (layout === lastLayout) return
       lastLayout = layout
       post('layout', { height, rects, settled })
@@ -361,17 +467,24 @@
     if (sliceMode) return
     const block = [...frameRoot.children].find(element => element.dataset.blockId === blockId)
     if (type === 'select') {
-      selectText(null)
+      selectElement(null)
       select(block ?? null, null, false)
     } else if (type === 'text-style' && block) {
       applyTextStyle(block, event.data.kind, event.data.value)
     } else if (type === 'clear-image') {
       selectedImage = mark(selectedImage, null, imageAttribute)
+      reportImageStyle()
+    } else if (type === 'insert-component' && block && block === selected) {
+      insertComponent(block, event.data.kind)
+    } else if (type === 'image-style' && block) {
+      applyImageStyle(block, event.data.kind, event.data.value)
+    } else if (type === 'element-action' && block) {
+      operateOnElement(block, event.data.kind, event.data.action)
     } else if (type === 'insert-image' && block) {
       finishEdit()
       const figure = document.createElement('figure')
       figure.className = 'mt-6 w-full max-w-full'
-      figure.append(makeImage(src, alt, 'block h-auto w-full'))
+      figure.append(makeImage(src, alt, 'w-full rounded-xl object-cover'))
       block.append(figure)
       saveBlock(block)
     } else if (type === 'replace-image' && selectedImage && selected === block) {

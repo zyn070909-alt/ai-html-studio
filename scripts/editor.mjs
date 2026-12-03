@@ -206,6 +206,148 @@ try {
   await frame.waitForFunction(() => document.querySelector('h1')?.classList.contains('font-serif'))
   console.log('PASS  canvas click and double-click, text styles, clean persistence, offline export, reload and 4-step Undo')
 
+  const updateBlockUrl = `${path}/blocks/${blockId}`
+  async function editorCommit(action) {
+    const saved = page.waitForResponse(response => response.url() === updateBlockUrl && response.request().method() === 'PUT' && response.ok())
+    await action()
+    const { blocks: savedBlocks } = await (await saved).json()
+    assert.doesNotMatch(savedBlocks[blockId], /style=|contenteditable|data-studio-/)
+    return savedBlocks[blockId]
+  }
+  async function undoEdit() {
+    await page.waitForSelector('.header-button[title^="撤销"]:enabled')
+    const undone = page.waitForResponse(response => response.url() === `${path}/undo` && response.ok())
+    await button('撤销')
+    const { blocks: restored } = await (await undone).json()
+    return restored[blockId]
+  }
+  async function openInsert(label) {
+    await click('.quick-actions > div > button::-p-text(插入)')
+    await page.waitForSelector('[aria-label="插入组件"]')
+    await click(`[aria-label="插入组件"] button::-p-text(${label})`)
+  }
+
+  await frame.click('h1')
+  const paragraph = '#studio-content > section > p.mt-4'
+  const divider = '#studio-content > section > hr'
+  const callout = '#studio-content > section > div.rounded-xl'
+  const paragraphHtml = await editorCommit(() => openInsert('文字段落'))
+  assert.match(paragraphHtml, /<p class="mt-4 text-base leading-relaxed text-\[var\(--text-primary\)\]">双击编辑文字内容<\/p>/)
+  await frame.waitForSelector(`${paragraph}[data-studio-text]`)
+  const dividerHtml = await editorCommit(() => openInsert('细分隔线'))
+  assert.match(dividerHtml, /<hr class="my-6 border-0 border-t border-\[var\(--border\)\]">/)
+  const insertedHtml = await editorCommit(() => openInsert('标注卡片'))
+  assert.match(insertedHtml, /uppercase text-\[var\(--accent\)\]">NOTE<\/p>.*双击编辑重点标注内容/)
+  await page.reload()
+  frame = await currentFrame()
+  await frame.waitForSelector(`${paragraph} + hr + div.rounded-xl`)
+  assert.equal(await frame.$eval(paragraph, el => el.textContent), '双击编辑文字内容')
+  assert.deepEqual(await frame.$$eval(`${callout} > p`, items => items.map(el => el.textContent)), ['NOTE', '双击编辑重点标注内容'])
+  await frame.waitForFunction(selector => getComputedStyle(document.querySelector(selector)).borderTopWidth === '1px', {}, divider)
+  assert.equal((await projectState(id)).blocks[blockId], insertedHtml)
+  console.log('PASS  block insert menu, selected paragraph, rendered divider and callout persistence across reload')
+
+  await frame.click(paragraph)
+  const textBar = '[aria-label="文字样式"]'
+  const bold = `${textBar} [aria-label="加粗"]`
+  await page.waitForSelector(`${bold}[aria-pressed="false"]`)
+  await editorCommit(() => click(bold))
+  await page.waitForSelector(`${bold}[aria-pressed="true"]`)
+  await editorCommit(() => click(bold))
+  await page.waitForSelector(`${bold}[aria-pressed="false"]`)
+  await editorCommit(() => click(bold))
+  for (const [label, alignment] of [['中对齐', 'center'], ['右对齐', 'right']]) {
+    const control = `${textBar} [aria-label="${label}"]`
+    await editorCommit(() => click(control))
+    await page.waitForSelector(`${control}[aria-pressed="true"]`)
+    assert.equal(await frame.$eval(paragraph, el => getComputedStyle(el).textAlign), alignment)
+  }
+  assert.deepEqual(await frame.$eval(paragraph, el => [...el.classList].filter(token => /^(font-|text-(left|center|right|justify))/.test(token))), ['font-bold', 'text-right'])
+  await editorCommit(() => click(`${textBar} [aria-label="上移"]`))
+  await frame.waitForSelector(`${paragraph} + code`)
+  const movedBack = await editorCommit(() => click(`${textBar} [aria-label="下移"]`))
+  await frame.waitForSelector(`${paragraph} + hr`)
+  await editorCommit(() => click(`${textBar} [aria-label="删除"]`))
+  await frame.waitForSelector(paragraph, { hidden: true })
+  assert.equal(await undoEdit(), movedBack)
+  await frame.waitForSelector(`${paragraph}.text-right`)
+  await frame.click('h1')
+  await page.waitForSelector(`${textBar} [aria-label="上移"]:disabled`)
+  console.log('PASS  bold state, center and right alignment, sibling ordering, text deletion and Undo')
+
+  await frame.click(divider)
+  const dividerBar = '[aria-label="分隔线操作"]'
+  await editorCommit(() => click(`${dividerBar} [aria-label="上移"]`))
+  await frame.waitForSelector(`${divider} + p.mt-4`)
+  const restoredOrder = await editorCommit(() => click(`${dividerBar} [aria-label="下移"]`))
+  await frame.waitForSelector(`${paragraph} + hr`)
+  await editorCommit(() => click(`${dividerBar} [aria-label="删除"]`))
+  await frame.waitForSelector(divider, { hidden: true })
+  assert.equal(await undoEdit(), restoredOrder)
+  await frame.waitForSelector(divider)
+  console.log('PASS  clickable divider, sibling ordering, deletion and Undo')
+
+  const photo = join(storage, 'editor-photo.png')
+  await writeFile(photo, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+bJ64AAAAASUVORK5CYII=', 'base64'))
+  await frame.click('h1')
+  await openInsert('图片')
+  await page.waitForSelector('[aria-label="插入图片"]')
+  await editorCommit(async () => {
+    const [imageChooser] = await Promise.all([page.waitForFileChooser(), button('上传新图')])
+    await imageChooser.accept([photo])
+  })
+  const figure = '#studio-content > section > figure'
+  const image = `${figure} > img`
+  await frame.waitForFunction(selector => document.querySelector(selector)?.naturalWidth > 0, {}, image)
+  assert.equal(await frame.$eval(image, el => el.className), 'w-full rounded-xl object-cover')
+  await frame.click(image)
+  const imagePanel = '[aria-label="图片样式"]'
+  await page.waitForSelector(`${imagePanel} [aria-label="下移"]:disabled`)
+  for (const [label, ratio, expected] of [['3:4', '3 / 4', 3 / 4], ['16:9', '16 / 9', 16 / 9]]) {
+    await editorCommit(() => click(`${imagePanel} button::-p-text(${label})`))
+    await page.waitForSelector(`${imagePanel} button[aria-pressed="true"]::-p-text(${label})`)
+    await frame.waitForFunction((selector, ratio, expected) => {
+      const el = document.querySelector(selector)
+      const { aspectRatio, objectFit } = getComputedStyle(el)
+      return aspectRatio === ratio && objectFit === 'cover' && Math.abs(el.clientWidth / el.clientHeight - expected) < 0.01
+    }, {}, image, ratio, expected)
+  }
+  for (const [label, radius] of [['直角', '0px'], ['大圆角', '16px']]) {
+    await editorCommit(() => click(`${imagePanel} button::-p-text(${label})`))
+    await page.waitForSelector(`${imagePanel} button[aria-pressed="true"]::-p-text(${label})`)
+    await frame.waitForFunction((selector, radius) => getComputedStyle(document.querySelector(selector)).borderRadius === radius, {}, image, radius)
+  }
+  await editorCommit(() => click(`${imagePanel} [aria-label="上移"]`))
+  await frame.waitForSelector(`${figure} + div.rounded-xl`)
+  const styledImageHtml = await editorCommit(() => click(`${imagePanel} [aria-label="下移"]`))
+  assert.deepEqual(await frame.$eval(image, el => [...el.classList].filter(token => /^(aspect|rounded)-/.test(token))), ['aspect-video', 'rounded-2xl'])
+  await editorCommit(() => click(`${imagePanel} [aria-label="删除"]`))
+  await frame.waitForSelector(figure, { hidden: true })
+  assert.equal(await undoEdit(), styledImageHtml)
+  await frame.waitForSelector(`${image}.aspect-video.rounded-2xl`)
+  console.log('PASS  image upload via insert menu, rendered aspect and radius, figure ordering, deletion and Undo')
+
+  const editedExport = await fetch(`${path}/export/html`, { method: 'POST', headers })
+  assert.equal(editedExport.status, 200)
+  const editedOffline = await browser.newPage()
+  try {
+    await editedOffline.setContent(await editedExport.text())
+    assert.equal(await editedOffline.$eval(divider, el => getComputedStyle(el).borderTopWidth), '1px')
+    assert.equal(await editedOffline.$eval(callout, el => getComputedStyle(el).borderRadius), '12px')
+    assert.deepEqual(await editedOffline.$eval(paragraph, el => {
+      const style = getComputedStyle(el)
+      return [style.fontWeight, style.textAlign]
+    }), ['700', 'right'])
+    assert.deepEqual(await editedOffline.$eval(image, el => {
+      const style = getComputedStyle(el)
+      return [style.aspectRatio, style.borderRadius, el.naturalWidth > 0]
+    }), ['16 / 9', '16px', true])
+  } finally {
+    await editedOffline.close()
+  }
+  await page.bringToFront()
+  console.log('PASS  edited text, divider, callout and image styles in offline HTML export')
+
   const filename = join(storage, '文字.txt')
   await writeFile(filename, '测试文本')
   const [chooser] = await Promise.all([page.waitForFileChooser(), button('上传文件')])

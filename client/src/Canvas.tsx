@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Copy, ImagePlus, LoaderCircle, Plus, ScanLine, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Copy, ImagePlus, LoaderCircle, Minus, Plus, ScanLine, Sparkles, StickyNote, Trash2, Type, X } from 'lucide-react'
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Asset, ProjectState } from '../../shared/types'
 import { mapProjectAssets, mapProjectThemeAssets, normalizeSliceLines, projectAssetPath, sliceIntervals, studioDocument, studioFonts, themeDeclarations } from '../../shared/render'
@@ -9,24 +9,58 @@ import bridge from './canvas-bridge.js?raw'
 
 export type Zoom = 'fit' | '75' | '100'
 interface Rect { x: number; y: number; width: number; height: number }
-interface TextSelection {
+interface ElementPosition {
   blockId: string
+  canMoveUp: boolean
+  canMoveDown: boolean
+  canDelete: boolean
+}
+interface TextSelection extends ElementPosition {
+  kind: 'text'
   font: string
   fontFamily: string
   fontSize: number
   color: string
-  rect: Rect
+  bold: boolean
+  textAlign: string
 }
+interface DividerSelection extends ElementPosition { kind: 'divider' }
+interface ImageSelection extends ElementPosition {
+  aspect?: string
+  radius: string
+}
+type ElementKind = 'text' | 'divider' | 'image'
+type ElementAction = 'up' | 'down' | 'delete'
+type TextStyle = 'font' | 'size' | 'color' | 'weight' | 'align'
+
 const textSizes = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 60]
 const textColors = [
   ['墨黑', '#1c1917'], ['纸白', '#faf5e9'], ['赭红', '#9a4735'],
   ['松绿', '#3b634d'], ['墨蓝', '#375e84'], ['金棕', '#a17237'],
 ] as const
+const textAlignments = [['left', '左'], ['center', '中'], ['right', '右']] as const
+const imageAspects = [['aspect-auto', '原图'], ['aspect-video', '16:9'], ['aspect-[4/3]', '4:3'], ['aspect-[3/4]', '3:4'], ['aspect-square', '1:1']] as const
+const imageRadii = [['rounded-none', '直角'], ['rounded-lg', '小圆角'], ['rounded-2xl', '大圆角']] as const
+const insertItems = [['paragraph', '文字段落', Type], ['image', '图片', ImagePlus], ['divider', '细分隔线', Minus], ['callout', '标注卡片', StickyNote]] as const
+const styleButton = 'min-h-[28px] rounded-md border border-[var(--border)] px-1.5 text-[14px] hover:enabled:bg-[var(--soft)] aria-pressed:border-[var(--focus)] aria-pressed:bg-[var(--accent-light)] aria-pressed:text-[var(--accent)]'
 
-function TextStyleBar({ selection, disabled, onChange }: {
+function ElementActions({ selection, onAction }: { selection: ElementPosition; onAction: (action: ElementAction) => void }) {
+  return <div className="text-style-controls" role="group" aria-label="元素操作">
+    {([
+      ['up', '上移', ArrowUp, selection.canMoveUp],
+      ['down', '下移', ArrowDown, selection.canMoveDown],
+      ['delete', '删除', Trash2, selection.canDelete],
+    ] as const).map(([action, label, Icon, available]) =>
+      <button key={action} type="button" className={`${styleButton} grid min-w-[28px] place-items-center`} aria-label={label}
+        title={label} disabled={!available} onClick={() => onAction(action)}><Icon size={16} /></button>)}
+  </div>
+}
+
+function TextStyleBar({ selection, disabled, onChange, onAction }: {
   selection: TextSelection
   disabled: boolean
-  onChange: (kind: 'font' | 'size' | 'color', value: string) => void
+  onChange: (kind: TextStyle, value: string) => void
+  onAction: (action: ElementAction) => void
 }) {
   const colorInput = useRef<HTMLInputElement>(null)
   const onChangeRef = useRef(onChange)
@@ -40,7 +74,7 @@ function TextStyleBar({ selection, disabled, onChange }: {
     return () => input.removeEventListener('change', commit)
   }, [])
 
-  const { font, fontFamily, fontSize, color } = selection
+  const { font, fontFamily, fontSize, color, bold, textAlign } = selection
   const size = Math.round(fontSize * 10) / 10
   const sizes = [...new Set([...textSizes, size])].sort((a, b) => a - b)
   useEffect(() => { if (colorInput.current) colorInput.current.value = color }, [color])
@@ -64,6 +98,32 @@ function TextStyleBar({ selection, disabled, onChange }: {
         aria-label={name} title={name} aria-pressed={color === hex} onClick={() => onChange('color', hex)} />)}
       <input ref={colorInput} type="color" defaultValue={color} aria-label="自定义文字颜色" />
     </div>
+    <div className="text-style-controls" role="group" aria-label="文字格式">
+      <button type="button" className={`${styleButton} min-w-[28px] font-bold`} title="加粗" aria-label="加粗"
+        aria-pressed={bold} onClick={() => onChange('weight', '')}>B</button>
+      {textAlignments.map(([value, label]) => <button key={value} type="button" className={styleButton}
+        aria-label={`${label}对齐`} aria-pressed={textAlign === value} onClick={() => onChange('align', value)}>{label}</button>)}
+    </div>
+    <ElementActions selection={selection} onAction={onAction} />
+  </fieldset>
+}
+
+function ImageControls({ selection, disabled, onChange, onAction }: {
+  selection: ImageSelection
+  disabled: boolean
+  onChange: (kind: 'aspect' | 'radius', value: string) => void
+  onAction: (action: ElementAction) => void
+}) {
+  return <fieldset className="mb-3 grid gap-2 border-b border-[var(--border)] pb-3" disabled={disabled} aria-label="图片样式">
+    {([
+      ['aspect', '比例', imageAspects], ['radius', '圆角', imageRadii],
+    ] as const).map(([kind, label, options]) =>
+      <div key={kind} className="flex flex-wrap items-center gap-1" role="group" aria-label={label}>
+        <span className="mr-1 text-[14px] text-[var(--muted)]">{label}</span>
+        {options.map(([value, name]) => <button key={value} type="button" className={styleButton}
+          aria-pressed={selection[kind] === value} onClick={() => onChange(kind, value)}>{name}</button>)}
+      </div>)}
+    <ElementActions selection={selection} onAction={onAction} />
   </fieldset>
 }
 
@@ -113,6 +173,8 @@ function documentHtml(state: ProjectState, channel: string) {
   [data-studio-image-hover] { cursor: pointer; outline: 2px solid #38bdf8; outline-offset: -2px; }
   [data-studio-image] { cursor: pointer; outline: 3px solid #38bdf8; outline-offset: -3px; }
   [data-studio-text] { outline: 1px solid #7595fc; outline-offset: 2px; }
+  #studio-content hr { cursor: pointer; }
+  [data-studio-divider] { outline: 1px solid #7595fc; outline-offset: 2px; }
   [data-studio-edit] { outline: 2px dashed #7595fc; white-space: pre-wrap; cursor: text; }`,
   })
 }
@@ -123,14 +185,19 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
   const frame = useRef<HTMLIFrameElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
+  const insertPopover = useRef<HTMLDivElement>(null)
   const imagePopover = useRef<HTMLElement>(null)
   const imagePicker = useRef<HTMLInputElement>(null)
-  const [textSelection, setTextSelection] = useState<TextSelection | null>(null)
+  const [elementSelection, setElementSelection] = useState<TextSelection | DividerSelection | null>(null)
+  const [imageSelection, setImageSelection] = useState<ImageSelection | null>(null)
   const [uploading, setUploading] = useState(false)
   const uploadPending = useRef(false)
   const [insertId, setInsertId] = useState<string | null>(null)
+  const [insertMenuId, setInsertMenuId] = useState<string | null>(null)
   const inserting = !!insertId && selectedId === insertId && !props.imageSelected
   const imageOpen = (props.imageSelected || inserting) && !sliceMode && !props.readOnly
+  const insertMenuOpen = !!insertMenuId && selectedId === insertMenuId && !imageOpen && !sliceMode && !props.readOnly
+  useDismissPopover(insertMenuOpen, insertPopover, () => setInsertMenuId(null))
   useDismissPopover(imageOpen && !uploading, imagePopover, closeImage)
   const callbacks = useRef(props)
   const frameBlocks = useRef(blocks)
@@ -161,7 +228,9 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
     previousStructure.current = structure
     frameBlocks.current = blocks
     ready.current = false
-    setTextSelection(null)
+    setElementSelection(null)
+    setImageSelection(null)
+    setInsertMenuId(null)
     if (callbacks.current.imageSelected) closeImage()
     const channel = crypto.randomUUID()
     setFrameDocument({ channel, html: documentHtml(state, channel) })
@@ -180,7 +249,8 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
 
   useImperativeHandle(ref, () => ({
     select(blockId) {
-      setTextSelection(null)
+      setElementSelection(null)
+      setInsertMenuId(null)
       if (ready.current) send('select', { blockId })
       pendingScroll.current = blockId
       if (layout.rects[blockId] && ready.current) reveal(blockId)
@@ -193,7 +263,8 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
 
   function clearSelection() {
     if (sliceMode || props.readOnly || uploading) return
-    setTextSelection(null)
+    setElementSelection(null)
+    setInsertMenuId(null)
     send('select', { blockId: '' })
     props.onClearSelection()
   }
@@ -225,16 +296,23 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       }
       if (type === 'selection' && !callbacks.current.sliceMode) {
         setInsertId(null)
+        setInsertMenuId(null)
         callbacks.current.onSelect(blockId, Boolean(imageSelected))
       }
-      if (type === 'text-selection' && !callbacks.current.sliceMode && !callbacks.current.readOnly) {
-        const selection = event.data.selection as TextSelection | null
-        if (!selection || Object.hasOwn(frameBlocks.current, selection.blockId)) setTextSelection(selection)
+      if (type === 'dismiss-insert') setInsertMenuId(null)
+      if (type === 'element-selection' && !callbacks.current.sliceMode && !callbacks.current.readOnly) {
+        const selection = event.data.selection as TextSelection | DividerSelection | null
+        if (!selection || Object.hasOwn(frameBlocks.current, selection.blockId)) setElementSelection(selection)
+      }
+      if (type === 'image-selection') {
+        const selection = event.data.selection as ImageSelection | null
+        if (!selection || Object.hasOwn(frameBlocks.current, selection.blockId)) setImageSelection(selection)
       }
       if (type === 'image-drop' && !callbacks.current.disabled && !callbacks.current.sliceMode &&
           Object.hasOwn(frameBlocks.current, blockId) && event.data.file instanceof File &&
           event.data.file.type.startsWith('image/') && !uploadPending.current) {
         setInsertId(null)
+        setInsertMenuId(null)
         callbacks.current.onSelect(blockId, true)
         void uploadImage(event.data.file, blockId, false)
       }
@@ -255,7 +333,10 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
   }, [theme, frameDocument.channel])
 
   useLayoutEffect(() => {
-    if (sliceMode) setTextSelection(null)
+    if (sliceMode) {
+      setElementSelection(null)
+      setInsertMenuId(null)
+    }
     if (!ready.current) return
     send('slice-mode', { active: String(sliceMode) })
     if (!sliceMode && callbacks.current.selectedId) send('select', { blockId: callbacks.current.selectedId })
@@ -319,6 +400,10 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
     props.onSliceLines(normalizeSliceLines([...lines, midpoint], layoutHeight))
   }
 
+  function changeElement(blockId: string, kind: ElementKind, action: ElementAction) {
+    send('element-action', { blockId, kind, action })
+  }
+
   return (
     <section className="canvas-panel" aria-label="实时画布">
       {sliceMode && <div className="slice-toolbar">
@@ -330,10 +415,15 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
         {props.exportTools}
       </div>}
       <div className="canvas-stage" data-edit-mode={!sliceMode}>
-        {!sliceMode && !imageOpen && !props.readOnly && textSelection?.blockId === selectedId &&
-          <TextStyleBar selection={textSelection} disabled={props.disabled} onChange={(kind, value) => {
-            send('text-style', { blockId: textSelection.blockId, kind, value })
-          }} />}
+        {!sliceMode && !imageOpen && !props.readOnly && elementSelection?.blockId === selectedId && (
+          elementSelection.kind === 'divider'
+            ? <fieldset className="text-style-bar" aria-label="分隔线操作" disabled={props.disabled}>
+              <ElementActions selection={elementSelection} onAction={action => changeElement(elementSelection.blockId, 'divider', action)} />
+            </fieldset>
+            : <TextStyleBar selection={elementSelection} disabled={props.disabled} onChange={(kind, value) => {
+              send('text-style', { blockId: elementSelection.blockId, kind, value })
+            }} onAction={action => changeElement(elementSelection.blockId, 'text', action)} />
+        )}
         <div className="canvas-viewport" ref={viewport}>
           <div className="canvas-content" onClick={event => { if (event.target === event.currentTarget) clearSelection() }} style={{ minWidth: project.canvasWidth * scale + 48 }}>
             <div className="paper" ref={sheet} style={{ width: project.canvasWidth * scale, height: layoutHeight * scale }}>
@@ -350,7 +440,18 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
                   left: Math.max(0, selectedRect.x * scale),
                 }}>
                   <button className="quick-ai" disabled={props.disabled} onClick={() => props.onAI(selectedId)}><Sparkles />AI 修改</button>
-                  <button disabled={props.disabled} onClick={() => setInsertId(selectedId)}><ImagePlus />插图</button>
+                  <div ref={insertPopover} className="relative">
+                    <button type="button" disabled={props.disabled} aria-expanded={insertMenuOpen}
+                      onClick={() => setInsertMenuId(insertMenuOpen ? null : selectedId)}><Plus />插入</button>
+                    {insertMenuOpen && <div className="studio-popover top-full left-0 mt-2 grid w-max min-w-[120px]! gap-1 p-1!" role="group" aria-label="插入组件">
+                      {insertItems.map(([kind, label, Icon]) => <button key={kind} type="button" className="min-h-[32px] text-left" disabled={props.disabled}
+                        onClick={() => {
+                          setInsertMenuId(null)
+                          if (kind === 'image') setInsertId(selectedId)
+                          else send('insert-component', { blockId: selectedId, kind })
+                        }}><Icon />{label}</button>)}
+                    </div>}
+                  </div>
                   <button disabled={props.disabled || index === 0} onClick={() => props.onMove(selectedId, -1)}><ArrowUp />上移</button>
                   <button disabled={props.disabled || index === project.blockOrder.length - 1} onClick={() => props.onMove(selectedId, 1)}><ArrowDown />下移</button>
                   <button disabled={props.disabled} onClick={() => props.onDuplicate(selectedId)}><Copy />复制</button>
@@ -364,8 +465,11 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
             </div>}
           </div>
         </div>
-        {imageOpen && selectedId && <section className="studio-popover replace-popover" aria-label={inserting ? '插图' : '替换图片'} ref={imagePopover}>
-          <header><h3>{inserting ? '插图' : '替换图片'}</h3><button type="button" className="icon-button" aria-label="关闭图片选择" disabled={uploading} onClick={closeImage}><X size={17} /></button></header>
+        {imageOpen && selectedId && <section className="studio-popover replace-popover max-h-[calc(100%-32px)] overflow-y-auto" aria-label={inserting ? '插入图片' : '替换图片'} ref={imagePopover}>
+          <header><h3>{inserting ? '插入图片' : '替换图片'}</h3><button type="button" className="icon-button" aria-label="关闭图片选择" disabled={uploading} onClick={closeImage}><X size={17} /></button></header>
+          {!inserting && imageSelection?.blockId === selectedId && <ImageControls selection={imageSelection} disabled={props.disabled || uploading}
+            onChange={(kind, value) => send('image-style', { blockId: selectedId, kind, value })}
+            onAction={action => changeElement(selectedId, 'image', action)} />}
           <input ref={imagePicker} type="file" accept="image/*" hidden onChange={event => {
             const file = event.currentTarget.files?.[0]
             event.currentTarget.value = ''
