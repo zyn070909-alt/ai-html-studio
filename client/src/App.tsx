@@ -1,5 +1,5 @@
 import { ChevronDown, CodeXml, PenLine, Plus, ScanLine, Settings2, Trash2, Undo2, X } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 import { generationMode, type AIDone, type AIEvent, type AIRequest } from '../../shared/ai'
 import { stylePresets } from '../../shared/presets'
 import type { Project, ProjectState } from '../../shared/types'
@@ -14,7 +14,29 @@ import { Share } from './Share'
 import { useDismissPopover } from './Popover'
 import { useProject } from './useProject'
 
+const defaultChatWidth = 500
+const chatWidthKey = 'studio-chat-width'
+
+function clampChatWidth(width: number) {
+  return Math.max(360, Math.min(width, 720, Math.floor(window.innerWidth * 0.55)))
+}
+
 export function App() {
+  const [chatWidth, setChatWidth] = useState(() => {
+    const saved = Number(localStorage.getItem(chatWidthKey))
+    return saved > 0 && Number.isFinite(saved) ? saved : defaultChatWidth
+  })
+  const [resizingChat, setResizingChat] = useState(false)
+  const chatDrag = useRef<{ pointerId: number; startX: number; startWidth: number; width: number } | null>(null)
+
+  function finishChatResize(pointerId: number) {
+    if (chatDrag.current?.pointerId !== pointerId) return
+    const { width, startWidth } = chatDrag.current
+    chatDrag.current = null
+    setResizingChat(false)
+    if (width !== startWidth) localStorage.setItem(chatWidthKey, String(width))
+  }
+
   const studio = useProject()
   const exporter = useExport()
   const { state } = studio
@@ -244,7 +266,8 @@ export function App() {
           <button className="button header-button" onClick={() => setSettingsOpen(true)}><Settings2 size={17} />设置</button>
         </div>
       </header>
-      <main className="workspace">
+      <main className="workspace" data-resizing-chat={resizingChat}
+        style={{ '--chat-width': `${chatWidth}px` } as CSSProperties}>
         <Conversation key={`conversation-${project?.id ?? 'empty'}`} context={context} composer={composer} project={project}
           disabled={disabled} pendingChanges={!!studio.mutating} hasApiKey={hasApiKey}
           onGlobal={() => setContextId(null)} onSettings={() => setSettingsOpen(true)} onRun={runAI}
@@ -256,6 +279,26 @@ export function App() {
               api<ProjectState>(`${path}/snapshots/${encodeURIComponent(snapshotId)}/restore`, 'POST'))
             if (restored) changeSelection(null, false)
             return !!restored
+          }} />
+        <div className="chat-splitter" role="separator" aria-orientation="vertical" aria-label="调整对话区宽度"
+          onPointerDown={event => {
+            if (event.button !== 0 || chatDrag.current) return
+            const startWidth = event.currentTarget.previousElementSibling!.getBoundingClientRect().width
+            event.currentTarget.setPointerCapture(event.pointerId)
+            chatDrag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth, width: startWidth }
+            setResizingChat(true)
+          }}
+          onPointerMove={event => {
+            const drag = chatDrag.current
+            if (drag?.pointerId !== event.pointerId) return
+            drag.width = clampChatWidth(Math.round(drag.startWidth + event.clientX - drag.startX))
+            setChatWidth(drag.width)
+          }}
+          onPointerUp={event => finishChatResize(event.pointerId)}
+          onLostPointerCapture={event => finishChatResize(event.pointerId)}
+          onDoubleClick={() => {
+            localStorage.removeItem(chatWidthKey)
+            setChatWidth(defaultChatWidth)
           }} />
         {canvasState ? <Canvas key={`canvas-${canvasState.project.id}`} ref={canvas} state={canvasState} selectedId={selectedId}
           imageSelected={!!selectedId && selection.image}
