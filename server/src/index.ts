@@ -218,7 +218,8 @@ app.patch('/api/projects/:id', (req, res) => {
     }
     project.sliceLines = lines
   }
-  res.json(saveProject(next, previous, 'themeVars' in body ? '修改外观' : undefined))
+  const label = 'sliceLines' in body ? '调整裁切线' : 'themeVars' in body ? '修改外观' : undefined
+  res.json(saveProject(next, previous, label))
 })
 app.delete('/api/projects/:id', (req, res) => {
   deleteProject(req.params.id)

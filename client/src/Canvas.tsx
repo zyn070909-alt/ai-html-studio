@@ -1,7 +1,7 @@
-import { ArrowDown, ArrowUp, Copy, ImagePlus, LoaderCircle, Minus, Plus, ScanLine, Sparkles, StickyNote, Trash2, Type, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Copy, ImagePlus, LoaderCircle, Minus, Plus, RectangleVertical, ScanLine, Scissors, Sparkles, StickyNote, Trash2, Type, X } from 'lucide-react'
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Asset, ProjectState } from '../../shared/types'
-import { mapProjectAssets, mapProjectThemeAssets, normalizeSliceLines, projectAssetPath, sliceIntervals, studioDocument, studioFonts, themeDeclarations } from '../../shared/render'
+import { mapProjectAssets, mapProjectThemeAssets, normalizeSliceLines, projectAssetPath, sliceEdgeGuard, studioDocument, studioFonts, themeDeclarations } from '../../shared/render'
 import { assetUrl, displayAssetUrl } from './api'
 import { useDismissPopover } from './Popover'
 import { SliceOverlay } from './SliceOverlay'
@@ -202,7 +202,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
   const callbacks = useRef(props)
   const frameBlocks = useRef(blocks)
   const ready = useRef(false)
-  const initializedSlices = useRef(false)
+  const [manualCut, setManualCut] = useState(false)
   const pendingScroll = useRef<string | null>(null)
   const [layout, setLayout] = useState<Layout>({ height: 520, rects: {} })
   const [availableWidth, setAvailableWidth] = useState<number | null>(null)
@@ -336,6 +336,8 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
     if (sliceMode) {
       setElementSelection(null)
       setInsertMenuId(null)
+    } else {
+      setManualCut(false)
     }
     if (!ready.current) return
     send('slice-mode', { active: String(sliceMode) })
@@ -347,23 +349,21 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
   const layoutHeight = project.blockOrder.length ? layout.height : 1
   const layoutReady = layout.channel === frameDocument.channel && layout.settled
   const lines = normalizeSliceLines(project.sliceLines ?? [], layoutHeight)
-  const aligned = normalizeSliceLines(Object.values(layout.rects).map(rect => rect.y + rect.height), layoutHeight)
+  const rects = Object.values(layout.rects)
+  const aligned = normalizeSliceLines(rects.map(rect => rect.y + rect.height), layoutHeight, sliceEdgeGuard)
   const sectionBoundaries = normalizeSliceLines([
-    ...aligned, ...Object.values(layout.rects).map(rect => rect.y),
+    ...rects.map(rect => rect.y + rect.height), ...rects.map(rect => rect.y),
   ], layoutHeight)
-  const tallest = sliceIntervals(lines, layoutHeight).reduce((longest, slice) =>
-    slice.end - slice.start > longest.end - longest.start ? slice : longest)
   const sliceDisabled = props.sliceDisabled || !layoutReady
 
   useEffect(() => {
-    if (!sliceMode) {
-      initializedSlices.current = false
-      return
+    if (!sliceMode || !manualCut) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setManualCut(false)
     }
-    if (sliceDisabled || initializedSlices.current) return
-    initializedSlices.current = true
-    if (!lines.length && aligned.length) callbacks.current.onSliceLines(aligned)
-  }, [sliceMode, sliceDisabled, lines.length, aligned])
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [sliceMode, manualCut])
 
   function closeImage() {
     setInsertId(null)
@@ -395,9 +395,25 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
     }
   }
 
-  function addSlice() {
-    const midpoint = Math.floor((tallest.start + tallest.end) / 2)
-    props.onSliceLines(normalizeSliceLines([...lines, midpoint], layoutHeight))
+  function cutPortraitSlices() {
+    const target = Math.round(project.canvasWidth * 4 / 3)
+    const cuts: number[] = []
+    let cursor = 0
+    while (layoutHeight - cursor > target * 1.15) {
+      const ideal = cursor + target
+      let next = ideal
+      let distance = 181
+      for (const boundary of aligned) {
+        const offset = Math.abs(boundary - ideal)
+        if (offset < distance && boundary - cursor >= 400 && layoutHeight - boundary >= 200) {
+          next = boundary
+          distance = offset
+        }
+      }
+      cuts.push(next)
+      cursor = next
+    }
+    props.onSliceLines(cuts)
   }
 
   function changeElement(blockId: string, kind: ElementKind, action: ElementAction) {
@@ -407,9 +423,12 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
   return (
     <section className="canvas-panel" aria-label="实时画布">
       {sliceMode && <div className="slice-toolbar">
-        <div className="slice-controls" aria-label="裁切线操作">
-          <button className="button" disabled={sliceDisabled} onClick={() => props.onSliceLines(aligned)}><ScanLine size={15} />自动对齐区块</button>
-          <button className="button" disabled={sliceDisabled || tallest.end - tallest.start < 2} onClick={addSlice}><Plus size={15} />加裁切线</button>
+        <div className="slice-controls" role="group" aria-label="裁切线操作">
+          <button className="button" disabled={sliceDisabled} onClick={() => props.onSliceLines(aligned)}><ScanLine size={15} />按区块切</button>
+          <button className="button" disabled={sliceDisabled} onClick={cutPortraitSlices}><RectangleVertical size={15} />按 3:4 切</button>
+          <button className="button" disabled={sliceDisabled} aria-pressed={manualCut}
+            onClick={() => setManualCut(active => !active)}><Scissors size={15} />手动切一刀</button>
+          <button className="button" disabled={sliceDisabled || !lines.length} onClick={() => props.onSliceLines([])}>清空</button>
           {!layoutReady && <span className="muted" role="status">正在测量画布…</span>}
         </div>
         {props.exportTools}
@@ -432,7 +451,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
                 style={{ width: project.canvasWidth, height: layoutHeight, transform: `scale(${scale})`, pointerEvents: sliceMode ? 'none' : undefined }} /></div>
               {sliceMode && layoutReady && (
                 <SliceOverlay width={project.canvasWidth} height={layoutHeight} scale={scale} lines={lines}
-                  sectionBoundaries={sectionBoundaries} disabled={sliceDisabled} onChange={props.onSliceLines} />
+                  sectionBoundaries={sectionBoundaries} manualCut={manualCut} disabled={sliceDisabled} onChange={props.onSliceLines} />
               )}
               {!sliceMode && !imageOpen && selectedId && selectedRect && index >= 0 && (
                 <div className="quick-actions" aria-label="画布区块操作" style={{

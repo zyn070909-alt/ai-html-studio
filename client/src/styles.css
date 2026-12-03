@@ -188,6 +188,7 @@ h1, h2, h3 { font-size: 17px; line-height: 1.3; font-weight: 650; }
 
 .slice-toolbar { padding: 14px 20px; background: #fff; border-bottom: 1px solid var(--border); display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; }
 .slice-controls, .export-toolbar, .export-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.slice-controls .button[aria-pressed="true"] { border-color: var(--focus); background: var(--accent-light); color: var(--accent); }
 .export-scale button { padding: 0 8px; }
 .export-toolbar .form-error { flex-basis: 100%; }
 .spinner { animation: spin .85s linear infinite; }
@@ -232,6 +233,12 @@ h1, h2, h3 { font-size: 17px; line-height: 1.3; font-weight: 650; }
   .quick-actions button:not(.quick-ai) svg { display: none; }
 }
 .slice-overlay { position: absolute; inset: 0; pointer-events: none; user-select: none; font-variant-numeric: tabular-nums; }
+.slice-overlay[data-manual-cut="true"] { pointer-events: auto; cursor: crosshair; }
+.slice-preview { position: absolute; inset-inline: 0; z-index: 2; border-top: 2px dashed #e83b52; transform: translateY(-1px); pointer-events: none; }
+.slice-preview span {
+  position: absolute; right: 7px; bottom: 5px; padding: 2px 6px; font-size: 13px; line-height: 1.3;
+  color: #8d1a2d; background: #fff6f7; border: 1px solid #f3acb5; border-radius: 4px; white-space: nowrap;
+}
 .slice-line { position: absolute; width: 100%; border-top: 2px solid #e83b52; transform: translateY(-1px); z-index: 1; }
 .slice-grip {
   position: absolute; inset: -7px 29px auto 0; height: 12px;

@@ -111,9 +111,15 @@ ${share?.footer ?? ''}
 ${bridge ? `<script nonce="${nonce}" data-studio-channel="${nonce}" data-studio-origin="${origin}">${bridge.script}</script>` : ''}</body></html>`
 }
 
-export function normalizeSliceLines(lines: number[], height: number) {
-  return [...new Set(lines.map(line => Math.round(line)).filter(line => line > 0 && line < height))]
-    .sort((a, b) => a - b)
+export const sliceEdgeGuard = 24
+
+export function normalizeSliceLines(lines: number[], height: number, edgeGuard = 0) {
+  const unique = new Set<number>()
+  for (const line of lines) {
+    const position = Math.round(line)
+    if (position > edgeGuard && position < height - edgeGuard) unique.add(position)
+  }
+  return [...unique].sort((a, b) => a - b)
 }
 
 export function sliceIntervals(lines: number[], height: number) {

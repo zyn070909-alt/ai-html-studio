@@ -70,6 +70,67 @@ try {
   await button('复制链接')
   await page.waitForFunction(() => document.querySelector('.share-popover [role="status"]')?.textContent === '已复制')
   await page.keyboard.press('Escape')
+
+  const demoPath = `${origin}/api/projects/demo-gaobai-final`
+  const sliceControls = '.slice-controls'
+  const sliceButton = label => `${sliceControls} button::-p-text(${label})`
+  const saveSlices = async action => {
+    const saved = page.waitForResponse(response => response.url() === demoPath && response.request().method() === 'PATCH' && response.ok())
+    await action()
+    return (await (await saved).json()).project.sliceLines
+  }
+  const waitForSlices = count => page.waitForFunction(count =>
+    document.querySelectorAll('.slice-badges').length === count, {}, count)
+
+  await click('.mode-switch button::-p-text(导出)')
+  await waitEnabled(sliceButton('按区块切'))
+  const sectionBottoms = await demoFrame.$$eval('#studio-content > section', sections =>
+    sections.map(section => Math.round(section.getBoundingClientRect().bottom)))
+  assert.equal(sectionBottoms.length, 13)
+  const height = await page.$eval('.slice-overlay', overlay =>
+    Math.round(overlay.getBoundingClientRect().height / (overlay.getBoundingClientRect().width / 750)))
+  const aligned = await saveSlices(() => click(sliceButton('按区块切')))
+  assert.deepEqual(aligned, [...new Set(sectionBottoms.filter(bottom => bottom > 24 && bottom < height - 24))])
+  await waitForSlices(aligned.length + 1)
+  const sliceHeights = lines => [...lines, height].map((end, index) => end - (lines[index - 1] ?? 0))
+  assert.ok(sliceHeights(aligned).every(size => size >= 24))
+
+  const portrait = await saveSlices(() => click(sliceButton('按 3:4 切')))
+  const portraitHeights = sliceHeights(portrait)
+  assert.ok(portrait.length > 1)
+  assert.ok(portraitHeights.slice(0, -1).every(size => Math.abs(size - 1000) <= 180))
+  assert.ok(portraitHeights.at(-1) >= 150 && portraitHeights.at(-1) <= 1150)
+
+  assert.deepEqual(await saveSlices(() => click(sliceButton('清空'))), [])
+  await waitForSlices(1)
+  await page.waitForSelector(`${sliceControls} button:disabled::-p-text(清空)`)
+  assert.match(await page.$eval('.slice-badges', badge => badge.textContent), new RegExp(`750 × ${height}px`))
+  const restoredSlices = page.waitForResponse(response => response.url() === `${demoPath}/undo` && response.ok())
+  await button('撤销')
+  assert.deepEqual((await (await restoredSlices).json()).project.sliceLines, portrait)
+  await waitForSlices(portrait.length + 1)
+
+  const manualToggle = `${sliceControls} button[aria-pressed]`
+  await click(sliceButton('手动切一刀'))
+  await page.waitForSelector(`${manualToggle}[aria-pressed="true"]`)
+  const point = await page.$eval('.slice-overlay', overlay => {
+    const { left, top, width } = overlay.getBoundingClientRect()
+    const scale = width / 750
+    const y = Math.round(top + 160 * scale)
+    return { x: Math.round(left + width / 2), y, position: Math.round((y - top) / scale) }
+  })
+  await page.mouse.move(point.x, point.y)
+  await page.waitForSelector('.slice-preview')
+  assert.deepEqual(await page.$eval('.slice-preview', preview => [getComputedStyle(preview).borderTopStyle, preview.textContent]),
+    ['dashed', `在此裁切 · Y ${point.position}px`])
+  assert.deepEqual(await saveSlices(() => page.mouse.click(point.x, point.y)), [point.position, ...portrait])
+  await waitForSlices(portrait.length + 2)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector(`${manualToggle}[aria-pressed="false"]`)
+  await page.waitForSelector('.slice-preview', { hidden: true })
+  await click('.mode-switch button::-p-text(编辑)')
+  console.log('PASS  section slices without a trailing sliver, portrait slices, clear and Undo, manual preview and placement')
+
   const readDemoBackgrounds = () => demoFrame.$$eval('#studio-content > section',
     sections => sections.map(section => {
       const { backgroundColor, backgroundImage } = getComputedStyle(section)
