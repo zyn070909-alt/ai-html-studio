@@ -86,6 +86,33 @@ export function useProject() {
     }
   }
 
+  async function remove(id: string) {
+    setError('')
+    try {
+      await queue.current
+      await api<void>(projectPath(id), 'DELETE')
+      const remaining = projects.filter(item => item.id !== id)
+      setProjects(remaining)
+      if (current.current?.project.id === id) {
+        generation.current++
+        pending.current.clear()
+        pendingThemes.current.clear()
+        if (remaining[0]) {
+          await load(remaining[0].id)
+        } else {
+          current.current = null
+          setState(null)
+          setCanUndo(false)
+          localStorage.removeItem('studio-project')
+        }
+      }
+      return true
+    } catch (error) {
+      fail(error)
+      return false
+    }
+  }
+
   function mutate(operation: Mutation, optimistic?: OptimisticChange, onError = fail): Promise<ProjectState | undefined> {
     const before = current.current
     if (!before) return Promise.resolve(undefined)
@@ -146,5 +173,5 @@ export function useProject() {
     }), { themeVars })
   }
 
-  return { projects, state, loading, mutating, canUndo, error, setError, load, create, mutate, commit, changeTheme }
+  return { projects, state, loading, mutating, canUndo, error, setError, load, create, remove, mutate, commit, changeTheme }
 }

@@ -141,8 +141,12 @@ h1, h2, h3 { font-size: 17px; line-height: 1.3; font-weight: 650; }
 .theme-color output { margin-left: auto; color: var(--muted); font-family: ui-monospace, monospace; }
 .project-menu { top: calc(100% + 9px); left: 12px; width: min(310px, 48vw); padding: 6px; }
 .project-list { display: grid; max-height: 300px; overflow: auto; }
-.project-list button, .new-project { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 10px; text-align: left; border-radius: 6px; }
-.project-list button:hover, .project-list button[aria-current="true"], .new-project:hover { background: var(--accent-light); color: var(--accent); }
+.project-row { display: flex; align-items: center; gap: 4px; }
+.project-row > button:first-child, .new-project { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 10px; text-align: left; border-radius: 6px; }
+.project-row > button:first-child { flex: 1; min-width: 0; }
+.project-row > button:first-child:hover, .project-row > button:first-child[aria-current="true"], .new-project:hover { background: var(--accent-light); color: var(--accent); }
+.project-delete { opacity: .65; }
+.project-delete:hover:not(:disabled) { opacity: 1; color: #982c38; background: #fdf2f2; }
 .new-project { justify-content: flex-start; margin-top: 5px; border-top: 1px solid var(--border); color: var(--accent); font-weight: 600; }
 .gallery-anchor { position: relative; }
 .gallery-popover { bottom: calc(100% + 12px); left: -78px; width: min(310px, calc(100vw - 58px)); }

@@ -1,4 +1,4 @@
-import { ChevronDown, CodeXml, PenLine, Plus, ScanLine, Settings2, Undo2, X } from 'lucide-react'
+import { ChevronDown, CodeXml, PenLine, Plus, ScanLine, Settings2, Trash2, Undo2, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { generationMode, type AIDone, type AIEvent, type AIRequest } from '../../shared/ai'
 import { stylePresets } from '../../shared/presets'
@@ -204,12 +204,25 @@ export function App() {
             </button>
             {projectsOpen && <div className="studio-popover project-menu">
               <div className="project-list">{studio.projects.map(item => (
-                <button key={item.id} type="button" aria-current={item.id === project?.id ? 'true' : undefined} onClick={() => {
-                  setProjectsOpen(false)
-                  if (item.id !== project?.id) { resetWorkspace(); void studio.load(item.id) }
-                }}>
-                  <span className="project-name">{item.title}</span>
-                </button>
+                <div key={item.id} className="project-row">
+                  <button type="button" aria-current={item.id === project?.id ? 'true' : undefined} onClick={() => {
+                    setProjectsOpen(false)
+                    if (item.id !== project?.id) { resetWorkspace(); void studio.load(item.id) }
+                  }}>
+                    <span className="project-name">{item.title}</span>
+                  </button>
+                  <button type="button" className="icon-button project-delete" aria-label={`删除项目 ${item.title}`} title="删除项目"
+                    onClick={async () => {
+                      if (!window.confirm(`确定要删除「${item.title}」吗？删除后无法恢复。`)) return
+                      const removed = await studio.remove(item.id)
+                      if (removed && item.id === project?.id) {
+                        resetWorkspace()
+                        setProjectsOpen(false)
+                      }
+                    }}>
+                    <Trash2 size={15} />
+                  </button>
+                </div>
               ))}</div>
               <button type="button" className="new-project" onClick={() => { setProjectsOpen(false); setCreateOpen(true) }}><Plus size={16} />新建项目</button>
             </div>}
