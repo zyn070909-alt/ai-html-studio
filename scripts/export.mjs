@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -97,12 +97,13 @@ async function inspectHtml(path, project, marker) {
       images: Array.from(document.images, img => img.naturalWidth),
       backgrounds: Array.from(document.querySelectorAll('[data-export-background]'),
         element => getComputedStyle(element).backgroundImage),
-      firstSectionHeight: document.querySelector('section').getBoundingClientRect().height,
+      sectionTops: Object.fromEntries(Array.from(document.querySelectorAll('#studio-content > section'),
+        section => [section.dataset.blockId, section.getBoundingClientRect().top])),
     }))
     assert.ok(result.images.length && result.images.every(width => width > 0))
     assert.ok(result.backgrounds.every(image => image.startsWith('url("data:image/svg+xml;base64,')))
-    assert.equal(result.firstSectionHeight, marker)
-    return result.height
+    if (marker !== undefined) assert.equal(Object.values(result.sectionTops)[1], marker)
+    return result
   } finally {
     await page.close()
   }
@@ -162,17 +163,17 @@ async function inspectPptx(path, project, body, slideHeights, textBySlide) {
   return { slides, pictures: media.map(name => ({ bytes: entries[name], size: pngSize(entries[name]) })) }
 }
 
-async function inspectZip(path, width, height, lines) {
+async function inspectZip(path, width, height, lines, scale = 2) {
   // Omitted request lines use the project's persisted boundaries.
   const noisyLines = [...lines].reverse().concat(lines[0], 0, height, height + 11)
   await request(path, { method: 'PATCH', body: { sliceLines: noisyLines } })
-  const response = await exportResponse(path, 'png', { scale: 2 }, 'application/zip')
+  const response = await exportResponse(path, 'png', {}, 'application/zip')
   const entries = unzipSync(new Uint8Array(await response.arrayBuffer()))
   const cuts = [0, ...lines, height]
   const filenames = cuts.slice(1).map((_end, index) => `${String(index + 1).padStart(2, '0')}.png`)
   assert.deepEqual(Object.keys(entries), filenames)
   filenames.forEach((filename, index) => {
-    assert.deepEqual(pngSize(entries[filename]), [width * 2, (cuts[index + 1] - cuts[index]) * 2])
+    assert.deepEqual(pngSize(entries[filename]), [width * scale, (cuts[index + 1] - cuts[index]) * scale])
   })
   return entries
 }
@@ -182,7 +183,7 @@ async function createTallProject() {
     method: 'POST', body: { title: '超长裁切验证', canvasWidth: 1080 }, status: 201,
   })).json()
   const path = `/api/projects/${project.id}`
-  const svg = await readFile(new URL('../server/demo/assets/elevation.svg', import.meta.url))
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="650" height="190"><rect width="650" height="190" fill="#dce5cb"/></svg>'
   const form = new FormData()
   form.append('file', new Blob([svg], { type: 'image/svg+xml' }), '图像.svg')
   const uploaded = await (await request(`${path}/assets`, { method: 'POST', body: form, status: 201 })).json()
@@ -220,7 +221,7 @@ async function inspectConcurrentExports() {
     })).json()
     const path = `/api/projects/${project.id}`
     const url = `http://127.0.0.1:${external.address().port}/secret`
-    const otherProjectAsset = '/api/projects/demo-race-recap/assets/road.svg'
+    const otherProjectAsset = '/api/projects/demo-gaobai-final/assets/02.jpg'
     await (await request(otherProjectAsset)).text()
     const { blocks } = await (await request(`${path}/blocks/${project.blockOrder[0]}`, {
       method: 'PUT',
@@ -231,7 +232,7 @@ async function inspectConcurrentExports() {
     assert.ok(blocks[project.blockOrder[0]].includes(url))
     await Promise.all(Array.from({ length: 3 }, async () => {
       const png = await exportResponse(path, 'png', { scale: 2 }, 'image/png')
-      // The other project's 490px image would grow the section if it loaded.
+      // The other project's portrait would grow the section if it loaded.
       assert.deepEqual(pngSize(await png.arrayBuffer()), [1500, 400])
     }))
     assert.equal(hits, 0)
@@ -256,25 +257,48 @@ try {
     ...(process.platform === 'linux' && process.getuid?.() === 0 ? { args: ['--no-sandbox'] } : {}),
   })
   const projects = await (await request('/api/projects')).json()
-  const demo = projects.find(project => project.id === 'demo-race-recap')
+  const demo = projects.find(project => project.id === 'demo-gaobai-final')
   assert.ok(demo)
   const demoPath = `/api/projects/${demo.id}`
-  const demoHeight = await inspectHtml(demoPath, demo, 490)
-  const demoLines = [490, 1000]
-  await inspectZip(demoPath, demo.canvasWidth, demoHeight, demoLines)
-  await inspectPdf(demoPath, demo.canvasWidth, demoHeight, demoLines)
+  const { height: demoHeight, sectionTops } = await inspectHtml(demoPath, demo)
+  const demoLines = [sectionTops['race-day'], sectionTops['looking-ahead']].map(Math.round)
   await request('/api/config', { method: 'PUT', body: { exportScale: 3 } })
-  const single = await exportResponse(demoPath, 'png', { sliceLines: [] }, 'image/png')
-  assert.match(single.headers.get('content-disposition'), /%E5%B1%B1/)
-  assert.deepEqual(pngSize(await single.arrayBuffer()), [demo.canvasWidth * 3, demoHeight * 3])
-  const demoTexts = ['山野接力', '赛道速览', '赛道剪影', '下一段山路见。']
-  const demoSliced = await inspectPptx(demoPath, demo, { sliceLines: [490] }, [490, demoHeight - 490],
-    [demoTexts.slice(0, 1), demoTexts.slice(1)])
-  assert.match(demoSliced.slides[0], /<a:prstGeom prst="line"/)
-  assert.ok(demoSliced.pictures.some(({ size: [w, h] }) => w === 1500 && h === 980), 'Expected the standalone 2× cover image')
-  await inspectPptx(demoPath, demo, { mode: 'seamless' }, [demoHeight], [demoTexts])
+  await inspectZip(demoPath, demo.canvasWidth, demoHeight, demoLines, 3)
+  await request('/api/config', { method: 'PUT', body: { exportScale: 2 } })
+  await inspectPdf(demoPath, demo.canvasWidth, demoHeight, demoLines)
+
+  const demoCuts = [0, ...demoLines, demoHeight]
+  const demoSlideHeights = demoCuts.slice(1).map((cut, index) => cut - demoCuts[index])
+  const demoHeadings = {
+    cover: '从西土城路到黄浦江岸：',
+    'relay-format': '十个人的一百六十公里',
+    'race-day': '浦江两岸之间，决赛见真章',
+    'course-gallery': '浦江赛道上的奔跑',
+    'looking-ahead': '正视差距，再接再厉',
+    closing: '致谢',
+  }
+  const headingsBySlide = cuts => cuts.slice(1).map((cut, index) => Object.entries(demoHeadings)
+    .filter(([id]) => Math.ceil(sectionTops[id]) >= cuts[index] && Math.ceil(sectionTops[id]) < cut)
+    .map(([, title]) => title))
+  const demoSliced = await inspectPptx(demoPath, demo, { sliceLines: demoLines }, demoSlideHeights, headingsBySlide(demoCuts))
+  const banner = demo.assets[0]
+  assert.ok(demoSliced.pictures.some(({ size: [w, h] }) =>
+    w === demo.canvasWidth * 2 && Math.abs(h - 2 * demo.canvasWidth * banner.height / banner.width) <= 2),
+  'Expected the standalone 2× cover illustration')
+
+  const seamlessCuts = [0]
+  const sectionEdges = Object.values(sectionTops).map(Math.ceil)
+  while (demoHeight - seamlessCuts.at(-1) > 5000) {
+    const start = seamlessCuts.at(-1)
+    const sectionEdge = sectionEdges.findLast(top => top > start && top <= start + 5000)
+    assert.ok(sectionEdge > start)
+    seamlessCuts.push(sectionEdge)
+  }
+  seamlessCuts.push(demoHeight)
+  await inspectPptx(demoPath, demo, { mode: 'seamless' },
+    seamlessCuts.slice(1).map((cut, index) => cut - seamlessCuts[index]), headingsBySlide(seamlessCuts))
   await request(`${demoPath}/export/pptx`, { method: 'POST', body: { mode: 'paged' }, status: 400 })
-  await request(`${demoPath}/export/pptx`, { method: 'POST', body: { sliceLines: ['490'] }, status: 400 })
+  await request(`${demoPath}/export/pptx`, { method: 'POST', body: { sliceLines: [String(demoLines[0])] }, status: 400 })
   console.log(`PASS  seeded demo (${demoHeight}px): PNG, PDF, offline HTML and both editable PPTX modes`)
 
   const { path, project, heights } = await createTallProject()
@@ -282,7 +306,7 @@ try {
   const lines = heights.slice(0, -1).map((_value, index) =>
     heights.slice(0, index + 1).reduce((sum, section) => sum + section))
   assert.ok(height > 10_000)
-  assert.equal(await inspectHtml(path, project, heights[0]), height)
+  assert.equal((await inspectHtml(path, project, heights[0])).height, height)
   const entries = await inspectZip(path, project.canvasWidth, height, lines)
   await inspectPdf(path, project.canvasWidth, height, lines)
   const tailText = ['Section 5', 'inline text', 'Next line']

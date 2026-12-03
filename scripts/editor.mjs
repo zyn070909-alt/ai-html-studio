@@ -48,9 +48,9 @@ try {
   const projectState = async id => (await fetch(`${origin}/api/projects/${id}`, { headers })).json()
   const demoFrame = await currentFrame()
   await demoFrame.waitForFunction(() => document.querySelector('img')?.naturalWidth > 0)
-  const demoExport = await fetch(`${origin}/api/projects/demo-race-recap/export/html`, { method: 'POST', headers })
+  const demoExport = await fetch(`${origin}/api/projects/demo-gaobai-final/export/html`, { method: 'POST', headers })
   assert.equal(demoExport.status, 200)
-  assert.match(await demoExport.text(), /<img src="data:image\/svg\+xml;base64,/)
+  assert.match(await demoExport.text(), /<img\b[^>]*\bsrc="data:image\/jpeg;base64,/)
   await button('分享')
   const shareLink = await page.waitForSelector('.share-popover a')
   const sharedUrl = await shareLink.evaluate(link => link.href)
@@ -60,7 +60,8 @@ try {
   try {
     assert.equal((await sharedPage.goto(sharedUrl)).status(), 200)
     await sharedPage.waitForFunction(() => document.querySelector('img')?.naturalWidth > 0)
-    await sharedPage.waitForFunction(() => getComputedStyle(document.querySelector('h1')).fontSize === '88px')
+    await sharedPage.waitForFunction(() => getComputedStyle(document.querySelector('h1')).fontSize === '44px')
+    assert.match(await sharedPage.$eval('h1', heading => heading.textContent), /从西土城路到黄浦江岸/)
     assert.equal(await sharedPage.$eval('footer a', link => link.getAttribute('href')), '/')
   } finally {
     await sharedPage.close()
@@ -68,6 +69,28 @@ try {
   await page.bringToFront()
   await button('复制链接')
   await page.waitForFunction(() => document.querySelector('.share-popover [role="status"]')?.textContent === '已复制')
+  await page.keyboard.press('Escape')
+  const readDemoBackgrounds = () => demoFrame.$$eval('#studio-content > section',
+    sections => sections.map(section => {
+      const { backgroundColor, backgroundImage } = getComputedStyle(section)
+      return [backgroundColor, backgroundImage]
+    }))
+  const originalDemoBackgrounds = await readDemoBackgrounds()
+  await button('外观')
+  await click('.theme-palette::-p-text(深海墨蓝)')
+  await demoFrame.waitForFunction(() =>
+    getComputedStyle(document.querySelector('[data-block-id="cover"]')).backgroundColor === 'rgb(24, 38, 55)')
+  const paletteBackgrounds = await readDemoBackgrounds()
+  paletteBackgrounds.forEach((background, index) => assert.notDeepEqual(background, originalDemoBackgrounds[index]))
+  await page.waitForSelector('.theme-fonts select:enabled')
+  const fontValue = family => [...family.options].find(option => option.textContent === '楷体').value
+  const [headingFont, bodyFont] = await page.$$('.theme-fonts select')
+  await headingFont.select(await headingFont.evaluate(fontValue))
+  await demoFrame.waitForFunction(() => getComputedStyle(document.querySelector('h1')).fontFamily.includes('Kaiti SC'))
+  await page.waitForSelector('.theme-fonts select:enabled')
+  await bodyFont.select(await bodyFont.evaluate(fontValue))
+  await demoFrame.waitForFunction(() => getComputedStyle(document.querySelector('[data-block-id="race-day"] p'))
+    .fontFamily.includes('Kaiti SC'))
   await page.keyboard.press('Escape')
   await button('设置')
   await page.waitForSelector('.provider-presets')
@@ -79,7 +102,7 @@ try {
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('studio-ai-config'))), {
     baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'browser-editor-test-key', model: 'anthropic/claude-sonnet-4',
   })
-  console.log('PASS  workspace images in canvas, share popover and rendered public page, browser-local provider preset')
+  console.log('PASS  demo images, share page, live demo palette and fonts, browser-local provider preset')
 
   await click('[aria-label="切换项目"]')
   assert.doesNotMatch(await page.$eval('.project-menu', menu => menu.textContent), /750px/)

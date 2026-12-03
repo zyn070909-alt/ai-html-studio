@@ -40,7 +40,7 @@ async function testPublicMode() {
     assert.deepEqual(await (await get('/health')).json(), { ok: true, public: true })
     const workspace = { 'X-Studio-Workspace': 'ws_hardening' }
     assert.equal((await get('/projects', { headers: workspace })).status, 200)
-    const path = '/projects/demo-race-recap'
+    const path = '/projects/demo-gaobai-final'
     const post = (suffix, headers, body = {}) => get(path + suffix, {
       method: 'POST',
       headers: { ...workspace, 'Content-Type': 'application/json', ...headers },
@@ -171,7 +171,7 @@ try {
     }
   }
 
-  const path = '/projects/demo-race-recap'
+  const path = '/projects/demo-gaobai-final'
   const original = await json(path)
   const originalBlock = original.project.blockOrder[0]
   const history = () => json(`${path}/snapshots`)
@@ -187,7 +187,8 @@ try {
 
   const workspaceHeaders = { 'X-Studio-Workspace': 'ws_append_byok' }
   await json('/projects', { headers: workspaceHeaders })
-  for (let index = 5; index <= 7; index++) {
+  const lastIndex = original.project.blockOrder.length + 3
+  for (let index = lastIndex - 2; index <= lastIndex; index++) {
     await json(`${path}/blocks`, {
       method: 'POST', status: 201, headers: workspaceHeaders,
       body: { title: `第${index}段`, html: `<section><p>山路 &amp; 补给 ${index}</p></section>` },
@@ -199,12 +200,12 @@ try {
   const configBefore = await readFile(configFile, 'utf8')
   const browserKey = 'browser-only-test-key'
   const byok = { ...workspaceHeaders, 'X-AI-Base-Url': mockBase, 'X-AI-Api-Key': browserKey, 'X-AI-Model': 'browser-model' }
-  reply = res => { stream(res); chunk(res, block('后记', '<section><p>第八个区块</p></section>')); finish(res) }
-  const appended = (await collect(generate, { prompt: '再加第八个区块', mode: 'replace' }, byok)).at(-1)
+  reply = res => { stream(res); chunk(res, block('后记', '<section><p>一个区块</p></section>')); finish(res) }
+  const appended = (await collect(generate, { prompt: '再加一个区块', mode: 'replace' }, byok)).at(-1)
   assert.equal(appended.event, 'done')
   const { state: afterAppend } = appended.data
-  assert.equal(afterAppend.project.blockOrder.length, 8)
-  assert.deepEqual(afterAppend.project.blockOrder.slice(0, 7), beforeAppend.project.blockOrder)
+  assert.equal(afterAppend.project.blockOrder.length, lastIndex + 1)
+  assert.deepEqual(afterAppend.project.blockOrder.slice(0, lastIndex), beforeAppend.project.blockOrder)
   for (const [id, html] of Object.entries(beforeAppend.blocks)) assert.equal(afterAppend.blocks[id], html)
   assert.deepEqual((await json(path)).project.blockOrder, original.project.blockOrder)
   const generationCall = requests.at(-1)
@@ -213,9 +214,9 @@ try {
   const appendSystem = generationCall.body.messages[0].content
   assert.match(appendSystem, /在页面末尾追加/)
   const outline = JSON.parse(appendSystem.match(/existingOutline[^：]*：([^\n]+)/)[1])
-  assert.equal(outline.length, 7)
-  assert.deepEqual(outline.at(-1), { index: 7, title: '第7段', excerpt: '山路 & 补给 7' })
-  assert.match(appendSystem, /bg-\[#18211d\]/)
+  assert.equal(outline.length, lastIndex)
+  assert.deepEqual(outline.at(-1), { index: lastIndex, title: `第${lastIndex}段`, excerpt: `山路 & 补给 ${lastIndex}` })
+  assert.match(appendSystem, /bg-\[var\(--bg-primary\)\]/)
 
   reply = res => { stream(res); chunk(res, '<section><p>已精修</p></section>'); finish(res) }
   const refinedWithHeader = (await collect(refine, { prompt: '精修', blockId: originalBlock }, byok)).at(-1)

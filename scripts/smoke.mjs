@@ -53,14 +53,20 @@ try {
   }
 
   const projects = await (await request('/api/projects')).json()
-  const demo = projects.find(project => project.id === 'demo-race-recap')
+  const demo = projects.find(project => project.id === 'demo-gaobai-final')
   assert.ok(demo)
   assert.equal(demo.canvasWidth, 750)
-  assert.equal(demo.blockOrder.length, 4)
-  assert.ok(demo.assets.length >= 1)
+  assert.equal(demo.title, '从燕园北门到黄浦江岸 · 北邮高百总决赛纪实')
+  assert.equal(demo.blockOrder.length, 13)
+  assert.equal(demo.assets.length, 17)
   const path = `/api/projects/${demo.id}`
   const original = await (await request(path)).json()
-  assert.equal(Object.keys(original.blocks).length, 4)
+  assert.deepEqual(Object.keys(original.blocks), demo.blockOrder)
+  for (const [id, html] of Object.entries(original.blocks)) {
+    assert.ok(html.startsWith(`<section data-block-id="${id}"`))
+    assert.equal([...html.matchAll(/<section\b/g)].length, 1)
+    assert.doesNotMatch(html, /<(script|style)\b|\sstyle=|data:image\//)
+  }
   for (const asset of demo.assets) await request(`${path}/assets/${asset.filename}`)
   const runtime = await request('/api/vendor/tailwind-browser.js')
   assert.match(runtime.headers.get('content-type'), /javascript/)
